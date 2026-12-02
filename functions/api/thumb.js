@@ -2,7 +2,7 @@
 export async function onRequestGet({ request }) {
   const url = new URL(request.url);
   const target = url.searchParams.get("url") || "";
-  if (!/^https:\/\/(i\.ytimg\.com|yt3\.ggpht\.com|i1\.sndcdn\.com|.*audius)/i.test(target)) {
+  if (!/^https:\/\/(i\.ytimg\.com|yt3\.ggpht\.com|i1\.sndcdn\.com)/i.test(target)) {
     return new Response("Invalid thumbnail URL", { status: 400 });
   }
   const upstream = await fetch(target);

@@ -32,7 +32,7 @@ createApp({
     const repeat = ref(false);
 
     const onlineQuery = ref("");
-    const onlineSource = ref("soundcloud");
+    const onlineSource = ref("youtube");
     const onlineResults = ref([]);
     const onlineLimit = ref(6);
     const onlineLoading = ref(false);
@@ -416,11 +416,16 @@ createApp({
       return list;
     });
 
-    const apiBase = ref(location.port === "8000" ? "" : `http://${location.hostname || "127.0.0.1"}:8000`);
+    const apiBase = ref(
+      location.port === "8000"
+        ? ""
+        : location.protocol === "https:"
+          ? "https://localbeat-api.saelthe11.workers.dev"
+          : `http://${location.hostname || "127.0.0.1"}:8000`
+    );
 
     const onlineThumbUrl = (item) => {
       if (!item?.thumbnail) return "";
-      if (item.source === "audius" && !apiBase.value) return item.thumbnail;
       return `${apiBase.value}/api/thumb?url=${encodeURIComponent(item.thumbnail)}`;
     };
 
@@ -448,23 +453,6 @@ createApp({
       if (onlineQuery.value.trim()) searchOnline();
     };
 
-    const searchAudiusDirect = async (q) => {
-      const res = await fetch(`https://discoveryprovider.audius.co/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=LocalBeat`);
-      if (!res.ok) throw new Error(`Audius HTTP ${res.status}`);
-      const json = await res.json();
-      return (json?.data || [])
-        .filter((t) => t.is_streamable !== false)
-        .slice(0, 15)
-        .map((t) => ({
-          id: String(t.id),
-          source: "audius",
-          title: t.title || "Sans titre",
-          artist: t.user?.name || "Artiste inconnu",
-          duration: Math.round(t.duration || 0),
-          thumbnail: t.artwork?.["480x480"] || t.artwork?.["150x150"] || "",
-          directStreamUrl: t.stream?.url || `https://discoveryprovider.audius.co/v1/tracks/${t.id}/stream?app_name=LocalBeat`,
-        }));
-    };
 
     const searchOnline = async () => {
       const q = onlineQuery.value.trim();
@@ -504,14 +492,8 @@ createApp({
           localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), results: onlineResults.value }));
         } catch { }
       } catch (err) {
-        if (onlineSource.value === "audius") {
-          try {
-            onlineResults.value = await searchAudiusDirect(q);
-            return;
-          } catch { }
-        }
         if (err.message === "NO_API_BACKEND" || /Failed to fetch|NetworkError/i.test(err.message)) {
-          onlineError.value = "Lance `node server.js` (port 8000) ou déploie sur Cloudflare Pages.";
+          onlineError.value = "Erreur lors de la recherche Serveur Indisponible.";
         } else {
           onlineError.value = "Erreur recherche : " + (err.message || "serveur inaccessible");
         }

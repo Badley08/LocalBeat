@@ -37,8 +37,6 @@ const UA =
 const NOISE_RE =
   /\s*[\(\[]\s*(official\s*(music\s*)?(video|audio|lyric\s*video|visualizer)|lyrics?|clip\s*officiel|audio\s*officiel|hd|4k|hq|explicit|feat\.?[^\)\]]*)\s*[\)\]]/gi;
 
-let audiusHost = null;
-
 function cleanMeta(rawTitle, rawArtist) {
   let title = String(rawTitle || "").trim();
   let artist = String(rawArtist || "").replace(/\s*-\s*Topic$/i, "").trim();
@@ -319,7 +317,7 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/thumb") {
       const target = url.searchParams.get("url") || "";
-      if (!/^https:\/\/(i\.ytimg\.com|yt3\.ggpht\.com|i1\.sndcdn\.com|.*audius)/i.test(target)) {
+      if (!/^https:\/\/(i\.ytimg\.com|yt3\.ggpht\.com|i1\.sndcdn\.com)/i.test(target)) {
         res.writeHead(400);
         return res.end("Invalid thumbnail URL");
       }

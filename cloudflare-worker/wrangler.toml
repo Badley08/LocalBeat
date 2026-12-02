@@ -1,0 +1,11 @@
+name = "localbeat-api"
+main = "server.js"
+compatibility_date = "2026-12-02"
+upload_source_maps = false
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true

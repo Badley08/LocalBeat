@@ -9,8 +9,9 @@ import { fileURLToPath } from "node:url";
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 8000;
-const AUDIUS_BASE = "https://discoveryprovider.audius.co";
+const YT_API_KEY = process.env.YT_API_KEY || "AIzaSyCUxgPxoPJ36LBOrYvhK3isXnFWjFbNkAw";
 const ytUrlCache = new Map();
+const searchCache = new Map();
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -106,6 +107,50 @@ async function searchYouTube(query, limit = 15) {
       if (results.length >= limit) return results;
     }
   }
+  return results;
+}
+
+// 1b. Fallback YouTube Data API v3 (si le scraping échoue ou est bloqué)
+async function searchYouTubeAPI(query, limit = 12) {
+  if (!YT_API_KEY) throw new Error("Clé API YouTube manquante");
+  const url =
+    `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10` +
+    `&maxResults=${limit}&q=${encodeURIComponent(query)}&key=${encodeURIComponent(YT_API_KEY)}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`YouTube API HTTP ${res.status}`);
+  const data = await res.json();
+  return (data.items || [])
+    .filter((it) => it.id?.videoId)
+    .map((it) => {
+      const s = it.snippet || {};
+      const { title, artist } = cleanMeta(s.title || "", s.channelTitle || "");
+      const thumb = s.thumbnails?.high?.url || s.thumbnails?.medium?.url || `https://i.ytimg.com/vi/${it.id.videoId}/hqdefault.jpg`;
+      return {
+        id: it.id.videoId,
+        source: "youtube",
+        title,
+        artist,
+        duration: 0,
+        thumbnail: thumb,
+      };
+    });
+}
+
+async function searchYouTubeHybrid(query, limit = 12) {
+  const key = `yt:${query.toLowerCase()}`;
+  const cached = searchCache.get(key);
+  if (cached && Date.now() - cached.ts < 15 * 60 * 1000) return cached.results;
+
+  let results = [];
+  try {
+    results = await searchYouTube(query, limit);
+  } catch {
+    results = [];
+  }
+  if (!results.length && YT_API_KEY) {
+    results = await searchYouTubeAPI(query, limit);
+  }
+  searchCache.set(key, { ts: Date.now(), results });
   return results;
 }
 
@@ -260,7 +305,7 @@ const server = http.createServer(async (req, res) => {
       const q = (url.searchParams.get("q") || "").trim();
       const source = (url.searchParams.get("source") || "youtube").toLowerCase();
       if (!q) return sendJson(res, 400, { error: "Requête vide" });
-      const results = source === "soundcloud" ? await searchSoundCloud(q) : await searchYouTube(q);
+      const results = source === "soundcloud" ? await searchSoundCloud(q) : await searchYouTubeHybrid(q);
       return sendJson(res, 200, { results, source });
     }
 

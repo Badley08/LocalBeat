@@ -32,11 +32,15 @@ createApp({
     const onlineQuery = ref("");
     const onlineSource = ref("youtube");
     const onlineResults = ref([]);
+    const onlineLimit = ref(6);
     const onlineLoading = ref(false);
     const onlineError = ref("");
     const downloadingIds = reactive({});
     const offlineIds = reactive({});
     const exploreInput = ref(null);
+    let lastSearchAt = 0;
+
+    const visibleOnlineResults = computed(() => onlineResults.value.slice(0, onlineLimit.value));
 
     const lyricsSynced = ref([]);
     const lyricsPlain = ref("");
@@ -261,8 +265,28 @@ createApp({
     const searchOnline = async () => {
       const q = onlineQuery.value.trim();
       if (!q || onlineLoading.value) return;
+
+      const cacheKey = `lb_search_v1:${onlineSource.value}:${q.toLowerCase()}`;
+      try {
+        const hit = JSON.parse(localStorage.getItem(cacheKey) || "null");
+        if (hit && Date.now() - hit.ts < 30 * 60 * 1000) {
+          onlineResults.value = hit.results || [];
+          onlineLimit.value = 6;
+          onlineError.value = "";
+          return;
+        }
+      } catch {}
+
+      const now = Date.now();
+      if (now - lastSearchAt < 1500) {
+        showToast("Patiente un instant avant la prochaine recherche...");
+        return;
+      }
+      lastSearchAt = now;
+
       onlineLoading.value = true;
       onlineError.value = "";
+      onlineLimit.value = 6;
       try {
         const res = await fetch(`${apiBase.value}/api/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(onlineSource.value)}`);
         const ctype = res.headers.get("content-type") || "";
@@ -272,6 +296,9 @@ createApp({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
         onlineResults.value = data.results || [];
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), results: onlineResults.value }));
+        } catch {}
       } catch (err) {
         if (onlineSource.value === "audius") {
           try {
@@ -280,7 +307,7 @@ createApp({
           } catch {}
         }
         if (err.message === "NO_API_BACKEND" || /Failed to fetch|NetworkError/i.test(err.message)) {
-          onlineError.value = "Lance `node server.js` (port 8000) pour YouTube, ou utilise Audius (Direct).";
+          onlineError.value = "Lance `node server.js` (port 8000) ou déploie sur Cloudflare Pages.";
         } else {
           onlineError.value = "Erreur recherche : " + (err.message || "serveur inaccessible");
         }
@@ -346,7 +373,11 @@ createApp({
       if (el) box.scrollTo({ top: el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2, behavior: smooth ? "smooth" : "auto" });
     };
     watch(activeLyricIndex, () => showLyrics.value && scrollToActive());
-    watch(showLyrics, (v) => v && scrollToActive(false));
+    watch(showLyrics, (v) => {
+      if (!v) return;
+      if (currentTrack.value && lyricsState.value === "idle") loadLyrics(currentTrack.value);
+      scrollToActive(false);
+    });
     watch(showFull, (v) => window.LocalBeatNative && window.LocalBeatNative.setSheet(v ? 1 : 0));
 
     const loadLyrics = async (track) => {
@@ -370,7 +401,8 @@ createApp({
 
     const playTrack = (track) => {
       currentTrack.value = track;
-      loadLyrics(track);
+      lyricsSynced.value = []; lyricsPlain.value = ""; lyricsState.value = "idle";
+      if (showLyrics.value) loadLyrics(track);
       audioEl.value.src = Player.safeUrl(track.audio);
       audioEl.value.play().catch((err) => {
         console.error("[LocalBeat] Play promise rejected:", err);
@@ -449,7 +481,7 @@ createApp({
       currentTrack, isPlaying, currentTime, duration, progressPercent,
       showFull, showLyrics, shuffle, repeat,
       tab, albumFilter, albumLabel, albums, picks, setTab, openAlbum,
-      onlineQuery, onlineSource, onlineResults, onlineLoading, onlineError,
+      onlineQuery, onlineSource, onlineResults, onlineLimit, visibleOnlineResults, onlineLoading, onlineError,
       downloadingIds, offlineIds, exploreInput,
       setOnlineSource, searchOnline, onlineThumbUrl, playOnlineItem, saveOnlineTrack,
       findSavedOnline, isOfflineSaved, toggleOffline, downloadHref,

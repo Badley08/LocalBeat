@@ -35,8 +35,9 @@ window.LocalBeatLyrics = (() => {
 
   const cleanMeta = (t) => {
     const noise = /\s*[\(\[]\s*(official\s*(music\s*)?(video|audio|lyric\s*video|visualizer)|lyrics?|clip\s*officiel|audio\s*officiel|hd|4k|hq|explicit|feat\.?[^\)\]]*)\s*[\)\]]/gi;
-    const title = String(t.title || "").replace(noise, "").trim();
-    const artist = String(t.artist || "").replace(/\s*-\s*Topic$/i, "").trim();
+    const pipe = /\s*(\||\/\/|shot\s*by|dir\.?\s*by|prod\.?\s*by).*$/i;
+    const title = String(t.title || "").replace(pipe, "").replace(noise, "").trim();
+    const artist = String(t.artist || "").replace(/\s*-\s*Topic$/i, "").replace(/a+$/i, (m) => m.length > 2 ? "a" : m).trim();
     return { title: title || t.title, artist: artist || t.artist };
   };
 

@@ -25,6 +25,7 @@ img { -webkit-user-drag: none; user-drag: none; }
   box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(255,255,255,.12), 0 14px 36px rgba(0,0,0,.38);
 }
 .glass-circle-btn, .glass-pill-btn, .chip, .track-row, .dl-card { position: relative; }
+.glass-circle-btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 
 .mini-glass-player::before, .glass-circle-btn::before, .glass-pill-btn::before, .splash-card::before, .toast-glass::before,
 .chip::before, .track-row::before, .dl-card::before {
@@ -124,3 +125,14 @@ html.dragging .app-shell { transition: none; }
 .offline-pill { display: inline-block; font-size: 12px; padding: 4px 10px; border-radius: 99px; background: rgba(255,255,255,.08); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+/* Transitions douces (onglets, listes, paroles, pochettes) */
+.tab-view-enter-active, .tab-view-leave-active { transition: opacity .24s ease, transform .3s cubic-bezier(.22,1,.36,1); }
+.tab-view-enter-from { opacity: 0; transform: translateY(10px); }
+.tab-view-leave-to { opacity: 0; transform: translateY(-6px); }
+
+.list-enter-active { transition: opacity .28s ease, transform .34s cubic-bezier(.22,1,.36,1); }
+.list-enter-from { opacity: 0; transform: translateY(12px) scale(.98); }
+.list-move { transition: transform .3s cubic-bezier(.22,1,.36,1); }
+
+.load-more-wrap { display: flex; justify-content: center; padding: 14px 0 6px; }

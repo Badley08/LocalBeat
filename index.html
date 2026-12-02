@@ -245,9 +245,9 @@
             Tape un titre ou un artiste pour écouter ou sauvegarder sur ton iPhone (audio + pochette + paroles).
           </p>
 
-          <div v-for="item in onlineResults" :key="item.source + ':' + item.id" class="dl-card" @click="playOnlineItem(item)">
+          <div v-for="item in visibleOnlineResults" :key="item.source + ':' + item.id" class="dl-card" @click="playOnlineItem(item)">
             <div class="art-box">
-              <img v-if="item.thumbnail" :src="onlineThumbUrl(item)" alt="" loading="lazy" />
+              <img v-if="item.thumbnail" :src="onlineThumbUrl(item)" alt="" loading="lazy" decoding="async" />
               <div v-else class="art-fallback">
                 <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
               </div>
@@ -270,6 +270,12 @@
               <span v-if="downloadingIds[item.id]" class="spinner"></span>
               <span v-else-if="findSavedOnline(item)">Ajouté ✓</span>
               <span v-else>Sauvegarder</span>
+            </button>
+          </div>
+
+          <div v-if="onlineResults.length > onlineLimit" class="load-more-wrap">
+            <button type="button" class="glass-pill-btn" @click="onlineLimit += 6">
+              Charger plus ({{ onlineResults.length - onlineLimit }})
             </button>
           </div>
         </main>
@@ -379,8 +385,9 @@
             </div>
           </div>
 
-          <!-- Artwork stage -->
-          <div v-if="!showLyrics" class="np-art-stage">
+          <!-- Artwork / Lyrics stage with smooth fade -->
+          <transition name="fade" mode="out-in">
+            <div v-if="!showLyrics" key="art" class="np-art-stage">
             <img
               v-if="currentTrack.cover"
               :src="safeUrl(currentTrack.cover)"
@@ -397,8 +404,7 @@
             </div>
           </div>
 
-          <!-- Synced lyrics stage (LRCLIB) -->
-          <div v-else class="np-lyrics-stage" ref="lyricsBox">
+            <div v-else key="lyrics" class="np-lyrics-stage" ref="lyricsBox">
             <template v-if="lyricsSynced.length">
               <p v-for="(line, i) in lyricsSynced" :key="i" class="lyric-line" :class="{ active: i === activeLyricIndex }" @click="seekTo(line.time)">{{ line.text || '•••' }}</p>
               <span class="src-badge">Paroles synchronisées · LRCLIB</span>
@@ -415,7 +421,8 @@
               <p v-else>Aucune parole trouvée pour ce titre.</p>
               <button v-if="lyricsState === 'offline' || lyricsState === 'error'" type="button" class="glass-pill-btn" @click="loadLyrics(currentTrack)">Réessayer</button>
             </div>
-          </div>
+            </div>
+          </transition>
 
           <!-- Track title & scrubber -->
           <div class="np-bottom">

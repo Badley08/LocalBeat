@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#05070d" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="LocalBeat" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <title>LocalBeat — By Karlito</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="native.css" />
+  <link rel="stylesheet" href="home.css" />
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="lg-refract" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.012" numOctaves="2" seed="7" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="14" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+  <div id="app">
+    <div class="ambient"><i></i><i></i></div>
+    <!-- Splash screen overlay -->
+    <transition name="fade">
+      <div v-if="splashVisible" class="splash-screen">
+        <div class="splash-orb"></div>
+        <div class="splash-card">
+          <svg class="brand-logo" viewBox="0 0 80 80" width="76" height="76" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="lbGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#38bdf8" />
+                <stop offset="55%" stop-color="#0066ff" />
+                <stop offset="100%" stop-color="#1d4ed8" />
+              </linearGradient>
+            </defs>
+            <rect x="4" y="4" width="72" height="72" rx="20" fill="url(#lbGrad)" />
+            <rect x="20" y="34" width="6" height="14" rx="3" fill="#ffffff" />
+            <rect x="31" y="22" width="6" height="36" rx="3" fill="#ffffff" />
+            <rect x="42" y="28" width="6" height="24" rx="3" fill="#ffffff" />
+            <rect x="53" y="18" width="6" height="44" rx="3" fill="#ffffff" />
+          </svg>
+          <h1 class="splash-title">LocalBeat</h1>
+          <div class="splash-loader">
+            <span class="spinner"></span>
+            <span>{{ splashStatus }}</span>
+          </div>
+          <p class="splash-author">By Karlito</p>
+        </div>
+      </div>
+    </transition>
+
+    <!-- Main application shell -->
+    <div class="app-shell">
+      <section v-if="tab === 'home' && !fatalError" class="home">
+        <header class="home-head">
+          <div class="hh-brand">
+            <img src="icon.svg" class="hh-logo" alt="LocalBeat" />
+            <div><h1 class="hh-name">LocalBeat</h1><p class="hh-by">By Karlito</p></div>
+          </div>
+          <button type="button" class="glass-circle-btn big" @click="playRandom" :disabled="!tracks.length" aria-label="Lecture aléatoire">
+            <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line></svg>
+          </button>
+        </header>
+
+        <h2 class="sec-title">Albums</h2>
+        <div class="rail">
+          <div v-for="a in albums" :key="a.key" class="album-card" @click="openAlbum(a)">
+            <img v-if="a.cover" :src="safeUrl(a.cover)" alt="" loading="lazy" />
+            <div class="album-glass">
+              <div class="album-tag">{{ a.tracks.length > 1 ? 'Album · ' + a.tracks.length + ' titres' : 'Single' }}</div>
+              <div class="album-title">{{ a.album }}</div>
+              <div class="album-artist">{{ a.artist }}</div>
+            </div>
+          </div>
+        </div>
+
+        <h2 class="sec-title">À découvrir</h2>
+        <div class="rail">
+          <div v-for="t in picks" :key="t.id" class="pick" :class="{ active: currentTrack && currentTrack.id === t.id }" @click="playTrack(t)">
+            <div class="pick-art">
+              <img v-if="t.cover" :src="safeUrl(t.cover)" alt="" loading="lazy" />
+              <span class="pick-play"><svg class="icon-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8c0-.9 1-1.4 1.8-.9l11.2 7.2c.7.4.7 1.4 0 1.8L8.8 20.1c-.8.5-1.8 0-1.8-.9V4.8z"></path></svg></span>
+            </div>
+            <div class="pick-title">{{ t.title }}</div>
+            <div class="pick-artist">{{ t.artist }}</div>
+          </div>
+        </div>
+        <p class="watermark">LocalBeat · By Karlito</p>
+      </section>
+
+      <header v-if="tab === 'library'" class="glass-header">
+        <div class="header-top">
+          <div class="brand-inline">
+            <span class="brand-dot"></span>
+            <div>
+              <h1 class="page-title">Bibliothèque</h1>
+              <p class="page-sub">{{ tracks.length }} titres · By Karlito</p>
+            </div>
+          </div>
+          <button type="button" class="glass-pill-btn" @click="playRandom" :disabled="!filteredTracks.length">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="16 3 21 3 21 8"></polyline>
+              <line x1="4" y1="20" x2="21" y2="3"></line>
+              <polyline points="21 16 21 21 16 21"></polyline>
+              <line x1="15" y1="15" x2="21" y2="21"></line>
+              <line x1="4" y1="4" x2="9" y2="9"></line>
+            </svg>
+            <span>Aléatoire</span>
+          </button>
+        </div>
+
+        <div class="search-wrap">
+          <input
+            v-model="query"
+            type="search"
+            placeholder="Titres, artistes, albums, genres..."
+            autocomplete="off"
+          />
+          <button v-if="query" type="button" class="clear-btn" @click="query = ''" aria-label="Effacer">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <div v-if="genres.length" class="genre-strip">
+          <button v-if="albumFilter" type="button" class="chip active" @click="albumFilter = ''">{{ albumLabel }} ✕</button>
+          <button type="button" class="chip" :class="{ active: selectedGenre === '' }" @click="selectedGenre = ''">
+            Tous
+          </button>
+          <button
+            v-for="g in genres"
+            :key="g"
+            type="button"
+            class="chip"
+            :class="{ active: selectedGenre === g }"
+            @click="selectedGenre = g"
+          >
+            {{ g }}
+          </button>
+        </div>
+      </header>
+
+      <!-- Friendly error state -->
+      <section v-if="fatalError" class="error-card">
+        <div class="error-face">Oops (0_0)</div>
+        <p class="error-msg">{{ fatalError }}</p>
+        <button type="button" class="electric-btn" @click="initCatalog">Réessayer</button>
+      </section>
+
+      <!-- Track list -->
+      <main v-else-if="tab === 'library'" class="track-list">
+        <div
+          v-for="track in filteredTracks"
+          :key="track.id"
+          class="track-row"
+          :class="{ active: currentTrack && currentTrack.id === track.id }"
+          @click="playTrack(track)"
+        >
+          <div class="art-box">
+            <img v-if="track.cover" :src="safeUrl(track.cover)" alt="" loading="lazy" />
+            <div v-else class="art-fallback">
+              <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13"></path>
+                <circle cx="6" cy="18" r="3"></circle>
+                <circle cx="18" cy="16" r="3"></circle>
+              </svg>
+            </div>
+            <div v-if="currentTrack && currentTrack.id === track.id && isPlaying" class="eq-badge">
+              <span></span><span></span><span></span>
+            </div>
+          </div>
+
+          <div class="track-info">
+            <div class="track-title">{{ track.title }}</div>
+            <div class="track-artist">
+              {{ track.artist }}<span v-if="track.genre"> · {{ track.genre }}</span>
+            </div>
+          </div>
+
+          <span class="track-dur">{{ formatTime(track.duration) }}</span>
+        </div>
+
+        <p v-if="!filteredTracks.length && !splashVisible" class="empty-state">
+          Aucun morceau ne correspond à ta recherche.
+        </p>
+      </main>
+    </div>
+
+    <nav class="tabbar" aria-label="Navigation">
+      <div class="tab-capsule" :style="{ '--i': tab === 'home' ? 0 : 1 }">
+        <span class="tab-ind"></span>
+        <button type="button" class="tab" :class="{ active: tab === 'home' }" @click="setTab('home')">
+          <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"></path></svg><span>Accueil</span>
+        </button>
+        <button type="button" class="tab" :class="{ active: tab === 'library' }" @click="setTab('library')">
+          <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"></rect><rect x="14" y="3" width="7" height="7" rx="2"></rect><rect x="3" y="14" width="7" height="7" rx="2"></rect><rect x="14" y="14" width="7" height="7" rx="2"></rect></svg><span>Titres</span>
+        </button>
+      </div>
+      <button type="button" class="search-fab" @click="setTab('library', true)" aria-label="Rechercher">
+        <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.5" y2="16.5"></line></svg>
+      </button>
+    </nav>
+
+    <!-- Floating Liquid Glass Mini-Player -->
+    <transition name="slide-up">
+      <footer v-if="currentTrack && !showFull" class="mini-glass-player" @click="showFull = true">
+        <img v-if="currentTrack.cover" :src="safeUrl(currentTrack.cover)" class="mini-art" alt="" />
+        <div v-else class="mini-art art-fallback">
+          <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13"></path>
+            <circle cx="6" cy="18" r="3"></circle>
+            <circle cx="18" cy="16" r="3"></circle>
+          </svg>
+        </div>
+
+        <div class="mini-meta">
+          <div class="mini-title">{{ currentTrack.title }}</div>
+          <div class="mini-sub">{{ currentTrack.artist }}</div>
+        </div>
+
+        <button type="button" class="mini-ctrl" @click.stop="togglePlay" aria-label="Lecture ou pause">
+          <svg v-if="isPlaying" class="icon-md" viewBox="0 0 24 24" fill="currentColor">
+            <rect x="6" y="4" width="4" height="16" rx="1.5"></rect>
+            <rect x="14" y="4" width="4" height="16" rx="1.5"></rect>
+          </svg>
+          <svg v-else class="icon-md" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M7 4.8c0-.9 1-1.4 1.8-.9l11.2 7.2c.7.4.7 1.4 0 1.8L8.8 20.1c-.8.5-1.8 0-1.8-.9V4.8z"></path>
+          </svg>
+        </button>
+
+        <button type="button" class="mini-ctrl" @click.stop="nextTrack" aria-label="Morceau suivant">
+          <svg class="icon-md" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M5 5.6c0-.8.9-1.3 1.6-.8l8.8 6.4c.6.4.6 1.2 0 1.6l-8.8 6.4c-.7.5-1.6 0-1.6-.8V5.6z"></path>
+            <rect x="17" y="5" width="2.5" height="14" rx="1.2"></rect>
+          </svg>
+        </button>
+      </footer>
+    </transition>
+
+    <!-- Full-screen Now Playing view -->
+    <transition name="sheet">
+      <div v-if="showFull && currentTrack" class="now-playing">
+        <div
+          class="ambient-backdrop"
+          :style="currentTrack.cover ? { backgroundImage: `url('${safeUrl(currentTrack.cover)}')` } : {}"
+        ></div>
+        <div class="ambient-scrim"></div>
+
+        <div class="np-content">
+          <div class="np-handle-bar" @click="showFull = false">
+            <span class="grabber"></span>
+          </div>
+
+          <div class="np-top-actions">
+            <button type="button" class="glass-circle-btn" @click="showFull = false" aria-label="Réduire">
+              <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+
+            <span class="np-from"><small>Lecture depuis</small><span>{{ currentTrack.album || currentTrack.title }}</span></span>
+
+            <button
+              type="button"
+              class="glass-circle-btn"
+              :class="{ active: showLyrics }"
+              @click="showLyrics = !showLyrics"
+              aria-label="Afficher les paroles"
+            >
+              <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                <line x1="8" y1="9" x2="16" y2="9"></line>
+                <line x1="8" y1="13" x2="13" y2="13"></line>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Artwork stage -->
+          <div v-if="!showLyrics" class="np-art-stage">
+            <img
+              v-if="currentTrack.cover"
+              :src="safeUrl(currentTrack.cover)"
+              class="np-cover"
+              :class="{ playing: isPlaying }"
+              alt=""
+            />
+            <div v-else class="np-cover art-fallback" :class="{ playing: isPlaying }">
+              <svg class="icon-xl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13"></path>
+                <circle cx="6" cy="18" r="3"></circle>
+                <circle cx="18" cy="16" r="3"></circle>
+              </svg>
+            </div>
+          </div>
+
+          <!-- Synced lyrics stage (LRCLIB) -->
+          <div v-else class="np-lyrics-stage" ref="lyricsBox">
+            <template v-if="lyricsSynced.length">
+              <p v-for="(line, i) in lyricsSynced" :key="i" class="lyric-line" :class="{ active: i === activeLyricIndex }" @click="seekTo(line.time)">{{ line.text || '•••' }}</p>
+              <span class="src-badge">Paroles synchronisées · LRCLIB</span>
+            </template>
+            <template v-else-if="lyricsPlain">
+              <pre class="lyrics-plain">{{ lyricsPlain }}</pre>
+              <span class="src-badge">Paroles non synchronisées</span>
+            </template>
+            <div v-else-if="lyricsState === 'loading'" class="lyrics-status"><span class="skel"></span><span class="skel"></span><span class="skel"></span><span class="skel"></span></div>
+            <div v-else class="lyrics-status">
+              <span v-if="lyricsState === 'offline'" class="offline-pill">Hors ligne</span>
+              <p v-if="lyricsState === 'offline'">Connecte-toi à internet pour télécharger les paroles synchronisées.</p>
+              <p v-else-if="lyricsState === 'error'">Le service de paroles ne répond pas.</p>
+              <p v-else>Aucune parole trouvée pour ce titre.</p>
+              <button v-if="lyricsState === 'offline' || lyricsState === 'error'" type="button" class="glass-pill-btn" @click="loadLyrics(currentTrack)">Réessayer</button>
+            </div>
+          </div>
+
+          <!-- Track title & scrubber -->
+          <div class="np-bottom">
+            <div class="np-meta">
+              <h2>{{ currentTrack.title }}</h2>
+              <p>{{ currentTrack.artist }}<span v-if="currentTrack.album"> — {{ currentTrack.album }}</span></p>
+            </div>
+
+            <div class="np-scrubber">
+              <input
+                type="range"
+                min="0"
+                :max="duration || 1"
+                step="0.1"
+                :value="currentTime"
+                :style="{ '--progress': progressPercent + '%' }"
+                @input="seekTo($event.target.value)"
+              />
+              <div class="time-row">
+                <span>{{ formatTime(currentTime) }}</span>
+                <span>-{{ formatTime(Math.max(0, duration - currentTime)) }}</span>
+              </div>
+            </div>
+
+            <div class="np-controls">
+              <button type="button" class="sec-ctrl" :class="{ active: shuffle }" @click="shuffle = !shuffle" aria-label="Lecture aléatoire">
+                <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="16 3 21 3 21 8"></polyline>
+                  <line x1="4" y1="20" x2="21" y2="3"></line>
+                  <polyline points="21 16 21 21 16 21"></polyline>
+                  <line x1="15" y1="15" x2="21" y2="21"></line>
+                  <line x1="4" y1="4" x2="9" y2="9"></line>
+                </svg>
+              </button>
+
+              <button type="button" class="main-ctrl" @click="prevTrack" aria-label="Précédent">
+                <svg class="icon-lg" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="4.5" y="5" width="2.5" height="14" rx="1.2"></rect>
+                  <path d="M19 5.6c0-.8-.9-1.3-1.6-.8l-8.8 6.4c-.6.4-.6 1.2 0 1.6l8.8 6.4c.7.5 1.6 0 1.6-.8V5.6z"></path>
+                </svg>
+              </button>
+
+              <button type="button" class="play-glass-btn" @click="togglePlay" aria-label="Lecture ou pause">
+                <svg v-if="isPlaying" class="icon-lg" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="6" y="4" width="4.5" height="16" rx="1.6"></rect>
+                  <rect x="13.5" y="4" width="4.5" height="16" rx="1.6"></rect>
+                </svg>
+                <svg v-else class="icon-lg" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M7.5 4.8c0-.9 1-1.4 1.8-.9l11.2 7.2c.7.4.7 1.4 0 1.8L9.3 20.1c-.8.5-1.8 0-1.8-.9V4.8z"></path>
+                </svg>
+              </button>
+
+              <button type="button" class="main-ctrl" @click="nextTrack" aria-label="Suivant">
+                <svg class="icon-lg" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M5 5.6c0-.8.9-1.3 1.6-.8l8.8 6.4c.6.4.6 1.2 0 1.6l-8.8 6.4c-.7.5-1.6 0-1.6-.8V5.6z"></path>
+                  <rect x="17" y="5" width="2.5" height="14" rx="1.2"></rect>
+                </svg>
+              </button>
+
+              <button type="button" class="sec-ctrl" :class="{ active: repeat }" @click="repeat = !repeat" aria-label="Répéter">
+                <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="17 1 21 5 17 9"></polyline>
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+                  <polyline points="7 23 3 19 7 15"></polyline>
+                  <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- Non-fatal toast alert -->
+    <transition name="fade">
+      <div v-if="toastMessage" class="toast-glass">{{ toastMessage }}</div>
+    </transition>
+
+    <audio
+      ref="audioEl"
+      @timeupdate="onTimeUpdate"
+      @loadedmetadata="onLoadedMetadata"
+      @ended="onEnded"
+      @play="isPlaying = true"
+      @pause="isPlaying = false"
+      @error="onAudioError"
+    ></audio>
+  </div>
+
+  <script src="vendor/vue.global.prod.js"></script>
+  <script src="vendor/fuse.min.js"></script>
+  <script src="js/catalog.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/lyrics.js"></script>
+  <script src="js/native.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

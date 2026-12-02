@@ -1,0 +1,61 @@
+/* ===== LocalBeat — couche "app native" + Liquid Glass (chargée après style.css) ===== */
+html, body { overscroll-behavior: none; touch-action: manipulation; }
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px)); }
+input { -webkit-user-select: text; user-select: text; font-size: 16px; }
+img { -webkit-user-drag: none; user-drag: none; }
+.glass-header { padding-top: calc(16px + env(safe-area-inset-top, 0px)); }
+.mini-glass-player { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); will-change: transform; }
+.np-content { padding-top: calc(10px + env(safe-area-inset-top, 0px)); padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px)); }
+.toast-glass { top: calc(18px + env(safe-area-inset-top, 0px)); }
+
+/* Matériau Liquid Glass : verre + liseré spéculaire + lueur interne */
+.glass-header, .mini-glass-player, .glass-circle-btn, .glass-pill-btn, .splash-card, .toast-glass, .error-card {
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.34), inset 0 -14px 26px rgba(255,255,255,.035),
+              inset 0 0 0 .5px rgba(255,255,255,.12), 0 18px 44px rgba(0,0,0,.45);
+}
+.glass-header { box-shadow: inset 0 -1px 0 rgba(255,255,255,.1); }
+.glass-circle-btn, .glass-pill-btn { position: relative; }
+.mini-glass-player::before, .glass-circle-btn::before, .glass-pill-btn::before, .splash-card::before, .toast-glass::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: linear-gradient(135deg, rgba(255,255,255,.6), rgba(255,255,255,.04) 32%, rgba(255,255,255,.02) 68%, rgba(255,255,255,.38));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+}
+.mini-glass-player::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(120% 90% at 15% -20%, rgba(255,255,255,.2), transparent 55%);
+}
+.mini-glass-player > *, .glass-circle-btn > * { position: relative; z-index: 1; }
+.lg-refract .mini-glass-player, .lg-refract .toast-glass {
+  -webkit-backdrop-filter: url(#lg-refract) blur(14px) saturate(200%);
+  backdrop-filter: url(#lg-refract) blur(14px) saturate(200%);
+}
+.mini-glass-player:active { transform: scale(.975); }
+.track-row { transition: background .2s, transform .16s cubic-bezier(.22,1,.36,1); }
+.track-row:active { transform: scale(.98); }
+
+/* Grand titre réduit au scroll */
+.page-title { transition: font-size .3s cubic-bezier(.22,1,.36,1); }
+.page-sub { max-height: 18px; transition: opacity .2s, max-height .3s; overflow: hidden; }
+.glass-header.scrolled .page-title { font-size: 19px; }
+.glass-header.scrolled .page-sub { opacity: 0; max-height: 0; }
+.glass-header .header-top { transition: margin-bottom .3s; }
+.glass-header.scrolled .header-top { margin-bottom: 8px; }
+
+/* Feuille modale : l'arrière-plan recule comme sur iOS */
+.app-shell { transform-origin: 50% 0; transition: transform .45s cubic-bezier(.22,1,.36,1), opacity .45s, border-radius .45s;
+  transform: scale(calc(1 - .07 * var(--sheet, 0))); opacity: calc(1 - .45 * var(--sheet, 0)); }
+html.dragging .app-shell { transition: none; }
+.now-playing { border-radius: 28px 28px 0 0; will-change: transform; touch-action: none; }
+.np-lyrics-stage { position: relative; touch-action: pan-y; overscroll-behavior: contain; padding: 38% 4px; }
+
+/* Paroles : états & badge source */
+.lyrics-status { text-align: center; color: var(--muted); padding: 30px 12px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.skel { display: block; height: 22px; border-radius: 8px; width: 80%; background: linear-gradient(90deg, rgba(255,255,255,.08), rgba(255,255,255,.22), rgba(255,255,255,.08)); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
+.skel:nth-child(2) { width: 62%; } .skel:nth-child(3) { width: 74%; } .skel:nth-child(4) { width: 50%; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+.src-badge { display: block; text-align: center; margin-top: 18px; font-size: 11px; color: var(--muted); }
+.offline-pill { display: inline-block; font-size: 12px; padding: 4px 10px; border-radius: 99px; background: rgba(255,255,255,.08); }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

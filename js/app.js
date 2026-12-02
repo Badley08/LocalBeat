@@ -31,7 +31,7 @@ createApp({
     const repeat = ref(false);
 
     const onlineQuery = ref("");
-    const onlineSource = ref("youtube");
+    const onlineSource = ref("soundcloud");
     const onlineResults = ref([]);
     const onlineLimit = ref(6);
     const onlineLoading = ref(false);
@@ -351,7 +351,7 @@ createApp({
           onlineError.value = "";
           return;
         }
-      } catch {}
+      } catch { }
 
       const now = Date.now();
       if (now - lastSearchAt < 1500) {
@@ -374,7 +374,7 @@ createApp({
         onlineResults.value = data.results || [];
         try {
           localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), results: onlineResults.value }));
-        } catch {}
+        } catch { }
       } catch (err) {
         if (onlineSource.value === "audius") {
           try {

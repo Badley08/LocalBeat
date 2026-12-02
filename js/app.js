@@ -43,6 +43,8 @@ createApp({
     const folderInput = ref(null);
     const folderNeedsPerm = ref(false);
     const folderName = ref("localbeat");
+    const storagePromptVisible = ref(false);
+    const canPickDir = Boolean(Store?.supportsDirectoryPicker());
     let lastSearchAt = 0;
 
     const visibleOnlineResults = computed(() => onlineResults.value.slice(0, onlineLimit.value));
@@ -285,6 +287,51 @@ createApp({
       showToast(`${count} fichier(s) importé(s) et sauvegardé(s) ✓`);
     };
 
+    const checkStoragePrompt = async () => {
+      if (folderNeedsPerm.value) {
+        storagePromptVisible.value = true;
+        return;
+      }
+      const alreadyAccepted = localStorage.getItem("lb_storage_ok_v1") === "1";
+      let persisted = false;
+      try {
+        persisted = Boolean(await navigator.storage?.persisted?.());
+      } catch {}
+      if (!persisted && (!alreadyAccepted || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent))) {
+        storagePromptVisible.value = true;
+      }
+    };
+
+    const grantStorageAccess = async () => {
+      try {
+        await navigator.storage?.persist?.();
+      } catch {}
+      if (folderNeedsPerm.value) {
+        await reauthorizePersonalFolder();
+      } else if (canPickDir) {
+        try {
+          await Store.pickFolder();
+          const merged = await syncFolderTracks(tracks.value.filter((t) => !t.localFolder));
+          tracks.value = merged;
+          fuse = Catalog.createSearchIndex(merged);
+          refreshOfflineState();
+        } catch {}
+      }
+      localStorage.setItem("lb_storage_ok_v1", "1");
+      storagePromptVisible.value = false;
+      showToast("Stockage autorisé et protégé ✓");
+    };
+
+    const importFromPopup = () => {
+      localStorage.setItem("lb_storage_ok_v1", "1");
+      storagePromptVisible.value = false;
+      folderInput.value?.click();
+    };
+
+    const dismissStoragePrompt = () => {
+      storagePromptVisible.value = false;
+    };
+
     const initCatalog = async () => {
       fatalError.value = "";
       splashVisible.value = true;
@@ -300,7 +347,7 @@ createApp({
         picks.value = [...merged].sort(() => Math.random() - 0.5).slice(0, 12);
         refreshOfflineState();
         restorePlaybackState(merged);
-        ensurePersistentStorage();
+        checkStoragePrompt();
       } catch (err) {
         await minSplashDelay;
         const merged = await syncFolderTracks([]);
@@ -310,7 +357,7 @@ createApp({
           picks.value = merged.slice(0, 12);
           refreshOfflineState();
           restorePlaybackState(merged);
-          ensurePersistentStorage();
+          checkStoragePrompt();
         } else {
           fatalError.value = err.message;
         }
@@ -669,7 +716,9 @@ createApp({
       tab, albumFilter, albumLabel, albums, picks, setTab, openAlbum,
       onlineQuery, onlineSource, onlineResults, onlineLimit, visibleOnlineResults, onlineLoading, onlineError,
       downloadingIds, offlineIds, exploreInput, folderInput, folderNeedsPerm, folderName,
+      storagePromptVisible, canPickDir,
       pickPersonalFolder, reauthorizePersonalFolder, onFolderFilesPicked,
+      grantStorageAccess, importFromPopup, dismissStoragePrompt,
       setOnlineSource, searchOnline, onlineThumbUrl, playOnlineItem, saveOnlineTrack,
       findSavedOnline, isOfflineSaved, toggleOffline, downloadHref,
       audioEl, lyricsBox, activeLyricIndex, lyricsSynced, lyricsPlain, lyricsState, loadLyrics,

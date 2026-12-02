@@ -85,6 +85,8 @@
 
   // PWA : installable + coque hors-ligne (nécessite https ou localhost)
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
-    addEventListener("load", () => navigator.serviceWorker.register("js/sw.js").catch(() => {}));
+    addEventListener("load", () => navigator.serviceWorker.register("js/sw.js").catch((err) => {
+      console.error("[LocalBeat] Service worker registration failed:", err);
+    }));
   }
 })();

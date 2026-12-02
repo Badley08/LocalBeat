@@ -2,15 +2,11 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 8000;
 const YT_API_KEY = process.env.YT_API_KEY || "AIzaSyCUxgPxoPJ36LBOrYvhK3isXnFWjFbNkAw";
-const ytUrlCache = new Map();
 const searchCache = new Map();
 
 const MIME = {
@@ -152,52 +148,6 @@ async function searchYouTubeHybrid(query, limit = 12) {
   return results;
 }
 
-// 2. Alternative zéro API : SoundCloud (gros catalogue rap/mainstream, résolution en mémoire)
-async function searchSoundCloud(query, limit = 15) {
-  const { stdout } = await execFileAsync(
-    "python",
-    ["-m", "yt_dlp", "--no-check-certificates", "--flat-playlist", "--dump-single-json", `scsearch${limit}:${query}`],
-    { timeout: 20000, maxBuffer: 8 * 1024 * 1024 }
-  );
-  const data = JSON.parse(stdout.replace(/^\uFEFF/, ""));
-  return (data.entries || [])
-    .filter((e) => e.webpage_url || e.url)
-    .map((e) => {
-      const thumbs = e.thumbnails || [];
-      const t500 = thumbs.find((x) => x.id === "t500x500")?.url || thumbs.at(-1)?.url || e.thumbnail || "";
-      const { title, artist } = cleanMeta(e.track || e.title || "", e.uploader || "");
-      return {
-        id: e.webpage_url || e.url,
-        source: "soundcloud",
-        title,
-        artist,
-        duration: Math.round(e.duration || 0),
-        thumbnail: t500,
-      };
-    });
-}
-
-// Résolution flux audio YouTube / SoundCloud en mémoire (zéro fichier écrit sur le PC)
-async function resolveAudioUrl(source, idOrUrl) {
-  const cacheKey = `${source}:${idOrUrl}`;
-  const cached = ytUrlCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < 25 * 60 * 1000) return cached.data;
-
-  const target = source === "soundcloud" ? idOrUrl : `https://www.youtube.com/watch?v=${idOrUrl}`;
-  const fmt = source === "soundcloud" ? "bestaudio[protocol^=http]/bestaudio" : "bestaudio[ext=m4a]/bestaudio";
-  const { stdout } = await execFileAsync(
-    "python",
-    ["-m", "yt_dlp", "--no-check-certificates", "--no-playlist", "-g", "-f", fmt, target],
-    { timeout: 20000 }
-  );
-  const directUrl = stdout.trim().split(/\r?\n/)[0];
-  if (!directUrl) throw new Error(`Impossible de résoudre le flux ${source}`);
-  const mime = directUrl.includes("mime=audio%2Fmp4") ? "audio/mp4" : source === "soundcloud" ? "audio/mpeg" : "audio/webm";
-  const data = { url: directUrl, mime };
-  ytUrlCache.set(cacheKey, { ts: Date.now(), data });
-  return data;
-}
-
 function sendJson(res, code, payload) {
   const body = Buffer.from(JSON.stringify(payload));
   res.writeHead(code, {
@@ -301,23 +251,17 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/search") {
       const q = (url.searchParams.get("q") || "").trim();
-      const source = (url.searchParams.get("source") || "youtube").toLowerCase();
       if (!q) return sendJson(res, 400, { error: "Requête vide" });
-      const results = source === "soundcloud" ? await searchSoundCloud(q) : await searchYouTubeHybrid(q);
-      return sendJson(res, 200, { results, source });
-    }
-
-    if (url.pathname === "/api/stream") {
-      const source = (url.searchParams.get("source") || "youtube").toLowerCase();
-      const id = url.searchParams.get("id") || "";
-      const dl = url.searchParams.get("dl") || "";
-      const { url: audioUrl, mime } = await resolveAudioUrl(source, id);
-      return await proxyRemote(req, res, audioUrl, mime, dl);
+      if ((url.searchParams.get("source") || "youtube").toLowerCase() !== "youtube") {
+        return sendJson(res, 400, { error: "Source de recherche inconnue." });
+      }
+      const results = await searchYouTubeHybrid(q);
+      return sendJson(res, 200, { results, source: "youtube" });
     }
 
     if (url.pathname === "/api/thumb") {
       const target = url.searchParams.get("url") || "";
-      if (!/^https:\/\/(i\.ytimg\.com|yt3\.ggpht\.com|i1\.sndcdn\.com)/i.test(target)) {
+      if (!/^https:\/\/(i\.ytimg\.com|yt3\.ggpht\.com)/i.test(target)) {
         res.writeHead(400);
         return res.end("Invalid thumbnail URL");
       }

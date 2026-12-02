@@ -2,16 +2,21 @@
 window.LocalBeatStorage = (() => {
   const DB_NAME = "lb_fs_v1";
   const STORE = "handles";
+  const OFFLINE_STORE = "offlineMedia";
+  const DB_VERSION = 2;
   const DIR_KEY = "musicDir";
   const AUDIO_EXT = /\.(mp3|m4a|ogg|wav|flac|aac)$/i;
   const IMG_EXT = /\.(jpg|jpeg|png|webp)$/i;
 
   function openDB() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1);
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         if (!req.result.objectStoreNames.contains(STORE)) {
           req.result.createObjectStore(STORE);
+        }
+        if (!req.result.objectStoreNames.contains(OFFLINE_STORE)) {
+          req.result.createObjectStore(OFFLINE_STORE);
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -68,10 +73,83 @@ window.LocalBeatStorage = (() => {
 
   async function requestPersist() {
     try {
-      if (navigator.storage?.persisted && !(await navigator.storage.persisted())) {
-        await navigator.storage.persist?.();
-      }
-    } catch {}
+      if (!navigator.storage?.persisted || !navigator.storage?.persist) return false;
+      if (await navigator.storage.persisted()) return true;
+      return await navigator.storage.persist();
+    } catch {
+      return false;
+    }
+  }
+
+  async function getOfflineTrack(id) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(OFFLINE_STORE, "readonly");
+      const req = tx.objectStore(OFFLINE_STORE).get(id);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error || new Error("Lecture IndexedDB annulée"));
+    });
+  }
+
+  async function getOfflineTracks() {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(OFFLINE_STORE, "readonly");
+      const req = tx.objectStore(OFFLINE_STORE).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error || new Error("Lecture IndexedDB annulée"));
+    });
+  }
+
+  async function getOfflineTrackIds() {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(OFFLINE_STORE, "readonly");
+      const req = tx.objectStore(OFFLINE_STORE).getAllKeys();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error || new Error("Lecture IndexedDB annulée"));
+    });
+  }
+
+  async function saveOfflineTrack(track, audioBlob, coverBlob, lyrics) {
+    const db = await openDB();
+    const record = {
+      id: track.id,
+      audioBlob,
+      coverBlob: coverBlob || null,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      genre: track.genre,
+      duration: track.duration,
+      audioUrl: track.audio,
+      coverUrl: track.cover,
+      lyricsSynced: lyrics?.synced || track.lyricsSynced || [],
+      lyricsPlain: lyrics?.plain || track.lyricsPlain || "",
+      savedAt: Date.now(),
+    };
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(OFFLINE_STORE, "readwrite");
+      tx.objectStore(OFFLINE_STORE).put(record, track.id);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Écriture IndexedDB annulée"));
+    });
+    return record;
+  }
+
+  async function deleteOfflineTrack(id) {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(OFFLINE_STORE, "readwrite");
+      tx.objectStore(OFFLINE_STORE).delete(id);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Suppression IndexedDB annulée"));
+    });
   }
 
   async function getOpfsDir() {
@@ -315,5 +393,10 @@ window.LocalBeatStorage = (() => {
     saveTrackToFolder,
     importPickedFiles,
     requestPersist,
+    getOfflineTrack,
+    getOfflineTracks,
+    getOfflineTrackIds,
+    saveOfflineTrack,
+    deleteOfflineTrack,
   };
 })();

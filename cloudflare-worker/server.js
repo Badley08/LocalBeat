@@ -1,10 +1,8 @@
 import { onRequestGet as search } from "../functions/api/search.js";
-import { onRequestGet as stream } from "../functions/api/stream.js";
 import { onRequestGet as thumb } from "../functions/api/thumb.js";
 
 const apiRoutes = new Map([
   ["/api/search", search],
-  ["/api/stream", stream],
   ["/api/thumb", thumb],
 ]);
 
@@ -42,15 +40,19 @@ export default {
         }));
       }
 
-      const handler = apiRoutes.get(url.pathname);
-      if (!handler) return withCors(new Response("Not Found", { status: 404 }));
-
-      const source = (url.searchParams.get("source") || "youtube").toLowerCase();
-      if (source !== "youtube") {
-        return withCors(jsonResponse({ error: "Seule la recherche YouTube est disponible sur Workers." }, 501));
-      }
-
       try {
+        if (url.pathname === "/api/search") {
+          const query = (url.searchParams.get("q") || "").trim();
+          if (!query) return withCors(jsonResponse({ error: "Requête vide" }, 400));
+          if (query.length > 200) return withCors(jsonResponse({ error: "Requête trop longue" }, 400));
+          if ((url.searchParams.get("source") || "youtube").toLowerCase() !== "youtube") {
+            return withCors(jsonResponse({ error: "Source de recherche inconnue." }, 400));
+          }
+          return withCors(await search({ request, env }));
+        }
+
+        const handler = apiRoutes.get(url.pathname);
+        if (!handler) return withCors(new Response("Not Found", { status: 404 }));
         return withCors(await handler({ request, env }));
       } catch (error) {
         console.error(`Erreur API ${url.pathname}:`, error);

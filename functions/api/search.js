@@ -98,6 +98,9 @@ export async function onRequestGet({ request, env }) {
   if (!q) {
     return new Response(JSON.stringify({ error: "Requête vide" }), { status: 400, headers: { "Content-Type": "application/json" } });
   }
+  if (source !== "youtube") {
+    return new Response(JSON.stringify({ error: "Source de recherche inconnue." }), { status: 400, headers: { "Content-Type": "application/json" } });
+  }
 
   const apiKey = env.YT_API_KEY || "AIzaSyCUxgPxoPJ36LBOrYvhK3isXnFWjFbNkAw";
   let results = [];
@@ -114,7 +117,7 @@ export async function onRequestGet({ request, env }) {
     }
   }
 
-  return new Response(JSON.stringify({ results, source }), {
+  return new Response(JSON.stringify({ results, source: "youtube" }), {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "public, max-age=900",

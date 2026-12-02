@@ -5,7 +5,6 @@ const Player = window.LocalBeatPlayer;
 const Lyrics = window.LocalBeatLyrics;
 const Store = window.LocalBeatStorage;
 
-const OFFLINE_CACHE = "lb-offline-v1";
 const USER_TRACKS_KEY = "lb_user_tracks_v1";
 const PLAYBACK_KEY = "lb_playback_v1";
 
@@ -32,7 +31,6 @@ createApp({
     const repeat = ref(false);
 
     const onlineQuery = ref("");
-    const onlineSource = ref("youtube");
     const onlineResults = ref([]);
     const onlineLimit = ref(6);
     const onlineLoading = ref(false);
@@ -45,6 +43,13 @@ createApp({
     const folderName = ref("localbeat");
     const storagePromptVisible = ref(false);
     const canPickDir = Boolean(Store?.supportsDirectoryPicker());
+    const youtubePlayerHost = ref(null);
+    let youtubePlayer = null;
+    let youtubePlayerTrackId = "";
+    let youtubePlayerReady = false;
+    let pendingYouTubePlayback = null;
+    let youtubeApiPromise = null;
+    let youtubeProgressTimer = null;
     let lastSearchAt = 0;
 
     const visibleOnlineResults = computed(() => onlineResults.value.slice(0, onlineLimit.value));
@@ -58,13 +63,35 @@ createApp({
     let toastTimer = null;
     let pendingSeek = 0;
     let lastSaveAt = 0;
+    let onlinePlayQueue = [];
+    const offlineObjectUrls = new Map();
 
-    const ensurePersistentStorage = async () => {
-      try {
-        if (navigator.storage?.persisted && !(await navigator.storage.persisted())) {
-          await navigator.storage.persist?.();
-        }
-      } catch { }
+    const youtubeVideoId = (track) =>
+      track?.sourceId || (track?.id?.startsWith("youtube:") ? track.id.slice("youtube:".length) : "");
+
+    const isYouTubeTrack = (track) =>
+      Boolean(track?.source === "youtube" && youtubeVideoId(track));
+
+    const loadYouTubeApi = () => {
+      if (window.YT?.Player) return Promise.resolve(window.YT);
+      if (youtubeApiPromise) return youtubeApiPromise;
+
+      youtubeApiPromise = new Promise((resolve, reject) => {
+        const previousCallback = window.onYouTubeIframeAPIReady;
+        window.onYouTubeIframeAPIReady = (...args) => {
+          if (typeof previousCallback === "function") previousCallback.apply(window, args);
+          resolve(window.YT);
+        };
+        const script = document.createElement("script");
+        script.src = "https://www.youtube.com/iframe_api";
+        script.async = true;
+        script.onerror = () => {
+          youtubeApiPromise = null;
+          reject(new Error("YouTube IFrame API failed to load."));
+        };
+        document.head.appendChild(script);
+      });
+      return youtubeApiPromise;
     };
 
     const readPlaybackState = () => {
@@ -82,9 +109,11 @@ createApp({
       try {
         const prev = readPlaybackState();
         const positions = prev.positions && typeof prev.positions === "object" ? prev.positions : {};
+        const savedTime = isYouTubeTrack(currentTrack.value)
+          ? currentTime.value
+          : audioEl.value?.currentTime ?? currentTime.value ?? 0;
         if (currentTrack.value) {
-          const t = Math.floor(audioEl.value?.currentTime ?? currentTime.value ?? 0);
-          positions[currentTrack.value.id] = t;
+          positions[currentTrack.value.id] = Math.floor(savedTime);
           const keys = Object.keys(positions);
           if (keys.length > 60) delete positions[keys[0]];
         }
@@ -92,7 +121,7 @@ createApp({
           PLAYBACK_KEY,
           JSON.stringify({
             trackId: currentTrack.value?.id || prev.trackId || null,
-            time: Math.floor(audioEl.value?.currentTime ?? currentTime.value ?? 0),
+            time: Math.floor(savedTime),
             shuffle: shuffle.value,
             repeat: repeat.value,
             positions,
@@ -115,6 +144,17 @@ createApp({
         currentTime.value = savedPos;
       }
       nextTick(() => {
+        if (isYouTubeTrack(found)) {
+          pendingYouTubePlayback = { trackId: found.id, position: savedPos, autoplay: false };
+          Player.updateMediaSession(found, {
+            onPlay: playYouTube,
+            onPause: pauseYouTube,
+            onPrev: prevTrack,
+            onNext: nextTrack,
+          });
+          ensureYouTubePlayer(found);
+          return;
+        }
         if (audioEl.value) {
           audioEl.value.src = Player.safeUrl(found.audio);
           Player.updateMediaSession(found, {
@@ -151,41 +191,50 @@ createApp({
     };
 
     const refreshOfflineState = async () => {
-      if (!("caches" in window)) return;
+      if (!Store?.getOfflineTrackIds) return;
       try {
-        const cache = await caches.open(OFFLINE_CACHE);
-        const keys = await cache.keys();
-        const urls = new Set(keys.map((r) => r.url));
+        const ids = new Set(await Store.getOfflineTrackIds());
         for (const t of tracks.value) {
-          const abs = new URL(Player.safeUrl(t.audio), location.href).href;
-          offlineIds[t.id] = urls.has(abs);
+          offlineIds[t.id] = ids.has(t.id);
         }
-      } catch { }
+      } catch (err) {
+        console.error("[LocalBeat] IndexedDB offline status failed:", err);
+      }
     };
 
     const isOfflineSaved = (track) => !!(track && offlineIds[track.id]);
+    const canSaveOfflineTrack = (track) =>
+      Boolean(track && (!track.source || track.source === "local"));
 
     const cacheTrackOffline = async (track) => {
-      if (!("caches" in window)) {
-        throw new Error("Cache hors ligne non supporté");
+      if (!Store?.saveOfflineTrack) throw new Error("IndexedDB indisponible");
+      if (track.source === "youtube") {
+        throw new Error("YouTube ne propose pas de téléchargement hors ligne via son API.");
       }
-      await ensurePersistentStorage();
-      const cache = await caches.open(OFFLINE_CACHE);
+
+      const persistent = await Store.requestPersist();
       const audioUrl = Player.safeUrl(track.audio);
       const audioRes = await fetch(audioUrl);
-      if (!audioRes.ok) throw new Error(`Audio HTTP ${audioRes.status}`);
-      const audioClone = audioRes.clone();
-      await cache.put(audioUrl, audioRes);
+      if (!audioRes.ok) {
+        let message = `Audio HTTP ${audioRes.status}`;
+        try {
+          const data = await audioRes.clone().json();
+          if (data.error) message = data.error;
+        } catch { }
+        throw new Error(message);
+      }
+      const audioBlob = await audioRes.blob();
+      if (!audioBlob.size) throw new Error("Le fichier audio reçu est vide.");
+
       let coverBlob = null;
       if (track.cover) {
         try {
           const coverUrl = Player.safeUrl(track.cover);
           const coverRes = await fetch(coverUrl);
-          if (coverRes.ok) {
-            coverBlob = await coverRes.clone().blob();
-            await cache.put(coverUrl, coverRes);
-          }
-        } catch { }
+          if (coverRes.ok) coverBlob = await coverRes.blob();
+        } catch (err) {
+          console.warn("[LocalBeat] Offline cover download failed:", err);
+        }
       }
       let lyr = { synced: track.lyricsSynced || [], plain: track.lyricsPlain || "" };
       if (!lyr.synced.length && !lyr.plain) {
@@ -198,35 +247,54 @@ createApp({
           }
         } catch {}
       }
-      if (Store && !track.localFolder) {
-        try {
-          const audioBlob = await audioClone.blob();
-          await Store.saveTrackToFolder(track, audioBlob, coverBlob, lyr);
-        } catch {}
+
+      await Store.saveOfflineTrack(track, audioBlob, coverBlob, lyr);
+      const previous = offlineObjectUrls.get(track.id);
+      if (previous) {
+        URL.revokeObjectURL(previous.audio);
+        if (previous.cover) URL.revokeObjectURL(previous.cover);
       }
+      const audioObjectUrl = URL.createObjectURL(audioBlob);
+      const coverObjectUrl = coverBlob ? URL.createObjectURL(coverBlob) : "";
+      offlineObjectUrls.set(track.id, { audio: audioObjectUrl, cover: coverObjectUrl });
+      track.audio = audioObjectUrl;
+      if (coverObjectUrl) track.cover = coverObjectUrl;
       offlineIds[track.id] = true;
+      return { persistent };
     };
 
     const toggleOffline = async (track) => {
-      if (!track || !("caches" in window)) {
+      if (!track || !Store?.saveOfflineTrack) {
         showToast("Hors ligne indisponible sur ce navigateur.");
         return;
       }
+      if (!canSaveOfflineTrack(track) && !offlineIds[track.id]) return;
       try {
-        const cache = await caches.open(OFFLINE_CACHE);
-        const audioUrl = Player.safeUrl(track.audio);
         if (offlineIds[track.id]) {
-          await cache.delete(audioUrl);
-          if (track.cover) await cache.delete(Player.safeUrl(track.cover));
+          const record = await Store.getOfflineTrack(track.id);
+          await Store.deleteOfflineTrack(track.id);
+          const urls = offlineObjectUrls.get(track.id);
+          if (urls) {
+            URL.revokeObjectURL(urls.audio);
+            if (urls.cover) URL.revokeObjectURL(urls.cover);
+            offlineObjectUrls.delete(track.id);
+          }
+          if (record?.audioUrl) track.audio = record.audioUrl;
+          if (record?.coverUrl) track.cover = record.coverUrl;
           offlineIds[track.id] = false;
           showToast("Retiré du stockage hors ligne");
         } else {
-          showToast("Sauvegarde iPhone en cours...");
-          await cacheTrackOffline(track);
-          showToast("Sauvegardé hors ligne (audio + pochette)");
+          showToast("Téléchargement dans IndexedDB...");
+          const { persistent } = await cacheTrackOffline(track);
+          showToast(
+            persistent
+              ? "Hors ligne enregistré (stockage persistant activé)."
+              : "Enregistré dans IndexedDB; Safari peut encore évincer les données."
+          );
         }
       } catch (err) {
-        showToast("Erreur sauvegarde : " + (err.message || "réseau"));
+        console.error("[LocalBeat] Offline save failed:", err);
+        showToast("Impossible d’enregistrer ce titre hors ligne.");
       }
     };
 
@@ -235,10 +303,72 @@ createApp({
       const { tracks: fsTracks, folderStatus } = await Store.scanAll();
       folderNeedsPerm.value = Boolean(folderStatus?.hasHandle && !folderStatus?.granted);
       folderName.value = folderStatus?.name || "localbeat";
+      let offlineIdsInStore = new Set();
+      const migratedRecords = new Map();
+      try {
+        offlineIdsInStore = new Set(await Store.getOfflineTrackIds());
+      } catch (err) {
+        console.error("[LocalBeat] IndexedDB offline tracks unavailable:", err);
+      }
+      const savedTracks = readUserTracks();
+      if ("caches" in window && Store.saveOfflineTrack) {
+        try {
+          const legacyCache = await caches.open("lb-offline-v1");
+          for (const track of [...savedTracks, ...catalogList]) {
+            if (offlineIdsInStore.has(track.id)) continue;
+            if (/^(blob:|data:)/i.test(track.audio || "")) continue;
+            const audioResponse = await legacyCache.match(Player.safeUrl(track.audio));
+            if (!audioResponse?.ok) continue;
+            const coverResponse = track.cover
+              ? await legacyCache.match(Player.safeUrl(track.cover))
+              : null;
+            const record = await Store.saveOfflineTrack(
+              track,
+              await audioResponse.blob(),
+              coverResponse?.ok ? await coverResponse.blob() : null,
+              { synced: track.lyricsSynced || [], plain: track.lyricsPlain || "" }
+            );
+            offlineIdsInStore.add(track.id);
+            migratedRecords.set(track.id, record);
+            await legacyCache.delete(Player.safeUrl(track.audio));
+            if (track.cover) await legacyCache.delete(Player.safeUrl(track.cover));
+          }
+        } catch (err) {
+          console.error("[LocalBeat] Legacy offline data migration failed:", err);
+        }
+      }
+      const hydrateOffline = async (track) => {
+        if (!offlineIdsInStore.has(track.id)) return track;
+        let record = migratedRecords.get(track.id);
+        try {
+          record = record || await Store.getOfflineTrack(track.id);
+        } catch (err) {
+          console.error("[LocalBeat] IndexedDB track read failed:", err);
+          return track;
+        }
+        if (!record?.audioBlob) return track;
+        let urls = offlineObjectUrls.get(track.id);
+        if (!urls) {
+          urls = {
+            audio: URL.createObjectURL(record.audioBlob),
+            cover: record.coverBlob ? URL.createObjectURL(record.coverBlob) : "",
+          };
+          offlineObjectUrls.set(track.id, urls);
+        }
+        offlineIds[track.id] = true;
+        return {
+          ...track,
+          audio: urls.audio,
+          cover: urls.cover || track.cover,
+          lyricsSynced: record.lyricsSynced || track.lyricsSynced,
+          lyricsPlain: record.lyricsPlain || track.lyricsPlain,
+        };
+      };
       const seen = new Set(fsTracks.map((t) => t.id));
-      const saved = readUserTracks().filter((t) => !seen.has(t.id));
+      const saved = await Promise.all(savedTracks.filter((t) => !seen.has(t.id)).map(hydrateOffline));
       for (const t of saved) seen.add(t.id);
-      return [...fsTracks, ...saved, ...catalogList.filter((t) => !seen.has(t.id))];
+      const catalogTracks = await Promise.all(catalogList.filter((t) => !seen.has(t.id)).map(hydrateOffline));
+      return [...fsTracks, ...saved, ...catalogTracks];
     };
 
     const pickPersonalFolder = async () => {
@@ -349,6 +479,7 @@ createApp({
         restorePlaybackState(merged);
         checkStoragePrompt();
       } catch (err) {
+        console.error("[LocalBeat] Catalog initialization failed:", err);
         await minSplashDelay;
         const merged = await syncFolderTracks([]);
         if (merged.length) {
@@ -359,7 +490,7 @@ createApp({
           restorePlaybackState(merged);
           checkStoragePrompt();
         } else {
-          fatalError.value = err.message;
+          fatalError.value = "Impossible de charger la bibliothèque. Vérifie ta connexion puis réessaie.";
         }
       } finally {
         splashVisible.value = false;
@@ -416,13 +547,7 @@ createApp({
       return list;
     });
 
-    const apiBase = ref(
-      location.port === "8000"
-        ? ""
-        : location.protocol === "https:"
-          ? "https://localbeat-api.saelthe11.workers.dev"
-          : `http://${location.hostname || "127.0.0.1"}:8000`
-    );
+    const apiBase = ref("https://localbeat-api.saelthe11.workers.dev");
 
     const onlineThumbUrl = (item) => {
       if (!item?.thumbnail) return "";
@@ -431,14 +556,16 @@ createApp({
 
     const toTrack = (item) => ({
       id: `${item.source}:${item.id}`,
+      sourceId: item.id,
       title: item.title,
       artist: item.artist,
-      album: item.source === "youtube" ? "YouTube" : "SoundCloud",
-      genre: item.source === "youtube" ? "YouTube" : "SoundCloud",
+      album: "YouTube",
+      genre: "YouTube",
       duration: item.duration || 0,
-      audio: item.directStreamUrl || `${apiBase.value}/api/stream?source=${encodeURIComponent(item.source)}&id=${encodeURIComponent(item.id)}`,
+      audio: "",
       cover: onlineThumbUrl(item),
-      source: item.source,
+      source: "youtube",
+      downloadable: false,
       lyricsSynced: [],
       lyricsPlain: "",
     });
@@ -448,17 +575,11 @@ createApp({
       return tracks.value.find((t) => t.id === id) || null;
     };
 
-    const setOnlineSource = (src) => {
-      onlineSource.value = src;
-      if (onlineQuery.value.trim()) searchOnline();
-    };
-
-
     const searchOnline = async () => {
       const q = onlineQuery.value.trim();
       if (!q || onlineLoading.value) return;
 
-      const cacheKey = `lb_search_v1:${onlineSource.value}:${q.toLowerCase()}`;
+      const cacheKey = `lb_search_youtube_v1:${q.toLowerCase()}`;
       try {
         const hit = JSON.parse(localStorage.getItem(cacheKey) || "null");
         if (hit && Date.now() - hit.ts < 30 * 60 * 1000) {
@@ -480,7 +601,9 @@ createApp({
       onlineError.value = "";
       onlineLimit.value = 6;
       try {
-        const res = await fetch(`${apiBase.value}/api/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(onlineSource.value)}`);
+        const requestUrl =
+          `${apiBase.value}/api/search?q=${encodeURIComponent(q)}&source=youtube`;
+        const res = await fetch(requestUrl);
         const ctype = res.headers.get("content-type") || "";
         if (!ctype.includes("application/json")) {
           throw new Error("NO_API_BACKEND");
@@ -492,11 +615,8 @@ createApp({
           localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), results: onlineResults.value }));
         } catch { }
       } catch (err) {
-        if (err.message === "NO_API_BACKEND" || /Failed to fetch|NetworkError/i.test(err.message)) {
-          onlineError.value = "Erreur lors de la recherche Serveur Indisponible.";
-        } else {
-          onlineError.value = "Erreur recherche : " + (err.message || "serveur inaccessible");
-        }
+        console.error("[LocalBeat] Online search failed:", err);
+        onlineError.value = "La recherche YouTube est indisponible pour le moment.";
       } finally {
         onlineLoading.value = false;
       }
@@ -504,13 +624,31 @@ createApp({
 
     const playOnlineItem = (item) => {
       const existing = findSavedOnline(item);
+      onlinePlayQueue = onlineResults.value.map(toTrack);
       playTrack(existing || toTrack(item));
     };
 
     const saveOnlineTrack = async (item) => {
       const existing = findSavedOnline(item);
       if (existing) {
-        playTrack(existing);
+        if (item.downloadable && !offlineIds[existing.id]) {
+          downloadingIds[item.id] = true;
+          try {
+            const { persistent } = await cacheTrackOffline(existing);
+            showToast(
+              persistent
+                ? "Titre téléchargé dans le stockage persistant."
+                : "Téléchargé dans IndexedDB; Safari peut encore évincer les données."
+            );
+          } catch (err) {
+            console.error("[LocalBeat] Offline download failed:", err);
+            showToast("Impossible de télécharger ce titre pour l’écoute hors ligne.");
+          } finally {
+            downloadingIds[item.id] = false;
+          }
+        } else {
+          playOnlineItem(item);
+        }
         return;
       }
       downloadingIds[item.id] = true;
@@ -524,12 +662,23 @@ createApp({
         fuse = Catalog.createSearchIndex(tracks.value);
         picks.value = [track, ...picks.value.filter((t) => t.id !== track.id)].slice(0, 12);
 
-        showToast("Ajouté ! Mise en cache iPhone...");
-        await cacheTrackOffline(track);
-        Lyrics.load(track).catch(() => { });
-        showToast("Sauvegardé sur ton iPhone ✓");
+        if (item.downloadable) {
+          showToast("Téléchargement autorisé en cours...");
+          const { persistent } = await cacheTrackOffline(track);
+          Lyrics.load(track).catch(() => { });
+          showToast(
+            persistent
+              ? "Téléchargé hors ligne (stockage persistant activé)."
+              : "Téléchargé dans IndexedDB; Safari peut encore évincer les données."
+          );
+        } else {
+          showToast(
+            "Ajouté à la bibliothèque. La lecture se fait via YouTube; l’écoute hors ligne n’est pas disponible."
+          );
+        }
       } catch (err) {
-        showToast("Ajouté à la bibliothèque (stream)");
+        console.error("[LocalBeat] Online track save failed:", err);
+        showToast("Titre ajouté, mais le téléchargement hors ligne a échoué.");
       } finally {
         downloadingIds[item.id] = false;
       }
@@ -537,12 +686,13 @@ createApp({
 
     const downloadHref = (track) => {
       if (!track) return "#";
-      const fname = `${track.artist || "LocalBeat"} - ${track.title || "titre"}.m4a`;
-      if (track.audio.startsWith("/api/stream")) {
-        return `${track.audio}&dl=${encodeURIComponent(fname)}`;
-      }
+      if (/^(blob:|data:)/i.test(track.audio || "")) return Player.safeUrl(track.audio);
+      if (track.source === "youtube") return "#";
       return Player.safeUrl(track.audio);
     };
+
+    const canDownloadTrack = (track) =>
+      Boolean(track && (!track.source || track.source === "local"));
 
     const activeLyricIndex = computed(() =>
       Player.findActiveLyricIndex(lyricsSynced.value, currentTime.value)
@@ -589,14 +739,170 @@ createApp({
       if (document.visibilityState === "hidden") savePlaybackState(true);
     });
 
+    const stopYouTubeProgress = () => {
+      if (youtubeProgressTimer) window.clearInterval(youtubeProgressTimer);
+      youtubeProgressTimer = null;
+    };
+
+    const updateYouTubeProgress = () => {
+      if (!youtubePlayerReady || !youtubePlayer || !isYouTubeTrack(currentTrack.value)) return;
+      currentTime.value = youtubePlayer.getCurrentTime() || 0;
+      duration.value = youtubePlayer.getDuration() || currentTrack.value.duration || 0;
+      savePlaybackState(false);
+    };
+
+    const startYouTubeProgress = () => {
+      stopYouTubeProgress();
+      youtubeProgressTimer = window.setInterval(updateYouTubeProgress, 500);
+    };
+
+    const onYouTubeStateChange = (event, trackId) => {
+      if (currentTrack.value?.id !== trackId || !window.YT?.PlayerState) return;
+      if (event.data === window.YT.PlayerState.PLAYING) {
+        isPlaying.value = true;
+        duration.value = youtubePlayer.getDuration() || currentTrack.value.duration || 0;
+        startYouTubeProgress();
+      } else if (event.data === window.YT.PlayerState.PAUSED) {
+        isPlaying.value = false;
+        stopYouTubeProgress();
+        updateYouTubeProgress();
+        savePlaybackState(true);
+      } else if (event.data === window.YT.PlayerState.ENDED) {
+        isPlaying.value = false;
+        stopYouTubeProgress();
+        updateYouTubeProgress();
+        onEnded();
+      }
+    };
+
+    const applyPendingYouTubePlayback = (trackId) => {
+      const pending = pendingYouTubePlayback;
+      if (!pending || pending.trackId !== trackId || !youtubePlayerReady || !youtubePlayer) return;
+      if (pending.position > 0) youtubePlayer.seekTo(pending.position, true);
+      if (pending.autoplay) youtubePlayer.playVideo();
+      pendingYouTubePlayback = null;
+    };
+
+    const ensureYouTubePlayer = async (track) => {
+      const videoId = youtubeVideoId(track);
+      if (!videoId) return;
+      try {
+        await loadYouTubeApi();
+        await nextTick();
+        if (currentTrack.value?.id !== track.id || !youtubePlayerHost.value) return;
+
+        if (youtubePlayer && youtubePlayerTrackId === track.id) {
+          applyPendingYouTubePlayback(track.id);
+          return;
+        }
+
+        if (youtubePlayer) {
+          if (youtubePlayerReady) youtubePlayer.destroy();
+          youtubePlayer = null;
+          youtubePlayerReady = false;
+        }
+        youtubePlayerTrackId = track.id;
+        youtubePlayer = new window.YT.Player(youtubePlayerHost.value, {
+          videoId,
+          playerVars: { playsinline: 1, rel: 0 },
+          events: {
+            onReady: (event) => {
+              if (currentTrack.value?.id !== track.id || youtubePlayerTrackId !== track.id) {
+                event.target.destroy();
+                return;
+              }
+              youtubePlayer = event.target;
+              youtubePlayerReady = true;
+              applyPendingYouTubePlayback(track.id);
+            },
+            onStateChange: (event) => onYouTubeStateChange(event, track.id),
+            onError: (event) => {
+              console.error("[LocalBeat] YouTube player failed:", {
+                trackId: track.id,
+                errorCode: event.data,
+              });
+              if (currentTrack.value?.id === track.id) {
+                showToast("Cette vidéo ne peut pas être lue ici.");
+              }
+            },
+            onAutoplayBlocked: () => {
+              if (currentTrack.value?.id === track.id) {
+                isPlaying.value = false;
+                showToast("Appuie sur Lecture pour démarrer la vidéo.");
+              }
+            },
+          },
+        });
+      } catch (err) {
+        console.error("[LocalBeat] YouTube player initialization failed:", err);
+        if (currentTrack.value?.id === track.id) {
+          showToast("Le lecteur YouTube est indisponible pour le moment.");
+        }
+      }
+    };
+
+    const playYouTube = () => {
+      const track = currentTrack.value;
+      if (!isYouTubeTrack(track)) return;
+      pendingYouTubePlayback = { trackId: track.id, position: currentTime.value, autoplay: true };
+      if (youtubePlayer && youtubePlayerTrackId === track.id) applyPendingYouTubePlayback(track.id);
+      else ensureYouTubePlayer(track);
+    };
+
+    const pauseYouTube = () => {
+      const track = currentTrack.value;
+      if (!isYouTubeTrack(track)) return;
+      pendingYouTubePlayback = { trackId: track.id, position: currentTime.value, autoplay: false };
+      if (youtubePlayerReady && youtubePlayer && youtubePlayerTrackId === track.id) youtubePlayer.pauseVideo();
+      stopYouTubeProgress();
+    };
+
     const playTrack = (track) => {
+      if (track?.source && track.source !== "youtube" && track.source !== "local") {
+        showToast("Cette source n’est plus disponible.");
+        return;
+      }
       savePlaybackState(true);
+      if (!onlinePlayQueue.some((queuedTrack) => queuedTrack.id === track.id)) {
+        onlinePlayQueue = [];
+      }
+      if (youtubePlayer && youtubePlayerTrackId !== track.id) {
+        stopYouTubeProgress();
+        if (youtubePlayerReady) youtubePlayer.destroy();
+        youtubePlayer = null;
+        youtubePlayerTrackId = "";
+        youtubePlayerReady = false;
+      }
+      if (!isYouTubeTrack(track)) {
+        pendingYouTubePlayback = null;
+        if (audioEl.value) audioEl.value.pause();
+      }
       currentTrack.value = track;
+      isPlaying.value = false;
       lyricsSynced.value = []; lyricsPlain.value = ""; lyricsState.value = "idle";
       if (showLyrics.value) loadLyrics(track);
       const savedPos = Number(readPlaybackState().positions?.[track.id] || 0);
       pendingSeek = savedPos > 5 && (!track.duration || savedPos < track.duration - 5) ? savedPos : 0;
       currentTime.value = pendingSeek;
+      if (isYouTubeTrack(track)) {
+        showFull.value = true;
+        duration.value = track.duration || 0;
+        pendingYouTubePlayback = {
+          trackId: track.id,
+          position: pendingSeek,
+          autoplay: true,
+        };
+        audioEl.value?.pause();
+        savePlaybackState(true);
+        Player.updateMediaSession(track, {
+          onPlay: playYouTube,
+          onPause: pauseYouTube,
+          onPrev: prevTrack,
+          onNext: nextTrack,
+        });
+        ensureYouTubePlayer(track);
+        return;
+      }
       audioEl.value.src = Player.safeUrl(track.audio);
       audioEl.value.play().catch((err) => {
         console.error("[LocalBeat] Play promise rejected:", err);
@@ -613,6 +919,11 @@ createApp({
     };
 
     const togglePlay = () => {
+      if (isYouTubeTrack(currentTrack.value)) {
+        if (isPlaying.value) pauseYouTube();
+        else playYouTube();
+        return;
+      }
       if (!audioEl.value) return;
       if (audioEl.value.paused) {
         audioEl.value.play().catch((err) => console.error("[LocalBeat] Resume failed:", err));
@@ -622,7 +933,32 @@ createApp({
       }
     };
 
-    const nextTrack = () => {
+    const nextTrack = (atEnd = false) => {
+      if (isYouTubeTrack(currentTrack.value)) {
+        if (!onlinePlayQueue.length) {
+          if (atEnd) {
+            isPlaying.value = false;
+            currentTime.value = 0;
+            savePlaybackState(true);
+          }
+          return;
+        }
+        if (shuffle.value && onlinePlayQueue.length > 1) {
+          const candidates = onlinePlayQueue.filter((track) => track.id !== currentTrack.value.id);
+          playTrack(candidates[Math.floor(Math.random() * candidates.length)]);
+          return;
+        }
+        const index = onlinePlayQueue.findIndex((track) => track.id === currentTrack.value.id);
+        const nextIndex = index + 1;
+        if (atEnd && nextIndex >= onlinePlayQueue.length) {
+          isPlaying.value = false;
+          currentTime.value = 0;
+          savePlaybackState(true);
+          return;
+        }
+        playTrack(onlinePlayQueue[(nextIndex + onlinePlayQueue.length) % onlinePlayQueue.length]);
+        return;
+      }
       const list = filteredTracks.value;
       if (!list.length) return;
       if (shuffle.value && list.length > 1) {
@@ -634,6 +970,13 @@ createApp({
     };
 
     const prevTrack = () => {
+      if (isYouTubeTrack(currentTrack.value)) {
+        if (!onlinePlayQueue.length) return;
+        const idx = onlinePlayQueue.findIndex((track) => track.id === currentTrack.value.id);
+        const prevIndex = (idx - 1 + onlinePlayQueue.length) % onlinePlayQueue.length;
+        playTrack(onlinePlayQueue[prevIndex]);
+        return;
+      }
       const list = filteredTracks.value;
       if (!list.length) return;
       const idx = list.findIndex((t) => t.id === currentTrack.value?.id);
@@ -657,14 +1000,41 @@ createApp({
         } catch { }
       }
       if (repeat.value) {
-        audioEl.value.currentTime = 0;
-        audioEl.value.play();
+        if (isYouTubeTrack(currentTrack.value)) {
+          currentTime.value = 0;
+          pendingYouTubePlayback = {
+            trackId: currentTrack.value.id,
+            position: 0,
+            autoplay: true,
+          };
+          if (youtubePlayerReady && youtubePlayer && youtubePlayerTrackId === currentTrack.value.id) {
+            applyPendingYouTubePlayback(currentTrack.value.id);
+          }
+        } else {
+          audioEl.value.currentTime = 0;
+          audioEl.value.play();
+        }
       } else {
-        nextTrack();
+        nextTrack(isYouTubeTrack(currentTrack.value));
       }
     };
 
     const seekTo = (sec) => {
+      if (isYouTubeTrack(currentTrack.value)) {
+        const position = Number(sec);
+        currentTime.value = position;
+        if (youtubePlayerReady && youtubePlayer && youtubePlayerTrackId === currentTrack.value.id) {
+          youtubePlayer.seekTo(position, true);
+        } else {
+          pendingYouTubePlayback = {
+            trackId: currentTrack.value.id,
+            position,
+            autoplay: isPlaying.value || pendingYouTubePlayback?.autoplay === true,
+          };
+        }
+        savePlaybackState(true);
+        return;
+      }
       if (audioEl.value) {
         audioEl.value.currentTime = Number(sec);
         savePlaybackState(true);
@@ -687,6 +1057,15 @@ createApp({
     };
 
     const onAudioError = () => {
+      console.error("[LocalBeat] Audio playback failed:", {
+        trackId: currentTrack.value?.id,
+        source: currentTrack.value?.source,
+        error: audioEl.value?.error,
+      });
+      if (currentTrack.value?.source === "youtube") {
+        showToast("La lecture de ce titre YouTube n’est pas disponible.");
+        return;
+      }
       showToast(Player.describeAudioError(audioEl.value, currentTrack.value));
     };
 
@@ -696,13 +1075,14 @@ createApp({
       currentTrack, isPlaying, currentTime, duration, progressPercent,
       showFull, showLyrics, shuffle, repeat,
       tab, albumFilter, albumLabel, albums, picks, setTab, openAlbum,
-      onlineQuery, onlineSource, onlineResults, onlineLimit, visibleOnlineResults, onlineLoading, onlineError,
+      onlineQuery, onlineResults, onlineLimit, visibleOnlineResults, onlineLoading, onlineError,
       downloadingIds, offlineIds, exploreInput, folderInput, folderNeedsPerm, folderName,
       storagePromptVisible, canPickDir,
       pickPersonalFolder, reauthorizePersonalFolder, onFolderFilesPicked,
       grantStorageAccess, importFromPopup, dismissStoragePrompt,
-      setOnlineSource, searchOnline, onlineThumbUrl, playOnlineItem, saveOnlineTrack,
-      findSavedOnline, isOfflineSaved, toggleOffline, downloadHref,
+      searchOnline, onlineThumbUrl, playOnlineItem, saveOnlineTrack,
+      youtubePlayerHost, isYouTubeTrack,
+      findSavedOnline, isOfflineSaved, canSaveOfflineTrack, toggleOffline, downloadHref, canDownloadTrack,
       audioEl, lyricsBox, activeLyricIndex, lyricsSynced, lyricsPlain, lyricsState, loadLyrics,
       initCatalog, playTrack, togglePlay, nextTrack, prevTrack, playRandom,
       onEnded, seekTo, onTimeUpdate, onLoadedMetadata, onAudioError,

@@ -6,6 +6,7 @@ const Lyrics = window.LocalBeatLyrics;
 
 const OFFLINE_CACHE = "lb-offline-v1";
 const USER_TRACKS_KEY = "lb_user_tracks_v1";
+const PLAYBACK_KEY = "lb_playback_v1";
 
 createApp({
   setup() {
@@ -49,6 +50,76 @@ createApp({
     const lyricsBox = ref(null);
     let fuse = null;
     let toastTimer = null;
+    let pendingSeek = 0;
+    let lastSaveAt = 0;
+
+    const ensurePersistentStorage = async () => {
+      try {
+        if (navigator.storage?.persisted && !(await navigator.storage.persisted())) {
+          await navigator.storage.persist?.();
+        }
+      } catch {}
+    };
+
+    const readPlaybackState = () => {
+      try {
+        return JSON.parse(localStorage.getItem(PLAYBACK_KEY) || "null") || {};
+      } catch {
+        return {};
+      }
+    };
+
+    const savePlaybackState = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSaveAt < 2000) return;
+      lastSaveAt = now;
+      try {
+        const prev = readPlaybackState();
+        const positions = prev.positions && typeof prev.positions === "object" ? prev.positions : {};
+        if (currentTrack.value) {
+          const t = Math.floor(audioEl.value?.currentTime ?? currentTime.value ?? 0);
+          positions[currentTrack.value.id] = t;
+          const keys = Object.keys(positions);
+          if (keys.length > 60) delete positions[keys[0]];
+        }
+        localStorage.setItem(
+          PLAYBACK_KEY,
+          JSON.stringify({
+            trackId: currentTrack.value?.id || prev.trackId || null,
+            time: Math.floor(audioEl.value?.currentTime ?? currentTime.value ?? 0),
+            shuffle: shuffle.value,
+            repeat: repeat.value,
+            positions,
+          })
+        );
+      } catch {}
+    };
+
+    const restorePlaybackState = (list) => {
+      const st = readPlaybackState();
+      if (typeof st.shuffle === "boolean") shuffle.value = st.shuffle;
+      if (typeof st.repeat === "boolean") repeat.value = st.repeat;
+      if (!st.trackId || !list.length) return;
+      const found = list.find((t) => t.id === st.trackId);
+      if (!found) return;
+      currentTrack.value = found;
+      const savedPos = Number(st.positions?.[found.id] ?? st.time ?? 0);
+      if (savedPos > 2) {
+        pendingSeek = savedPos;
+        currentTime.value = savedPos;
+      }
+      nextTick(() => {
+        if (audioEl.value) {
+          audioEl.value.src = Player.safeUrl(found.audio);
+          Player.updateMediaSession(found, {
+            onPlay: () => audioEl.value.play(),
+            onPause: () => audioEl.value.pause(),
+            onPrev: prevTrack,
+            onNext: nextTrack,
+          });
+        }
+      });
+    };
 
     const showToast = (msg) => {
       toastMessage.value = msg;
@@ -70,7 +141,7 @@ createApp({
     const writeUserTracks = (list) => {
       try {
         localStorage.setItem(USER_TRACKS_KEY, JSON.stringify(list));
-      } catch {}
+      } catch { }
     };
 
     const refreshOfflineState = async () => {
@@ -83,7 +154,7 @@ createApp({
           const abs = new URL(Player.safeUrl(t.audio), location.href).href;
           offlineIds[t.id] = urls.has(abs);
         }
-      } catch {}
+      } catch { }
     };
 
     const isOfflineSaved = (track) => !!(track && offlineIds[track.id]);
@@ -92,6 +163,7 @@ createApp({
       if (!("caches" in window)) {
         throw new Error("Cache hors ligne non supporté");
       }
+      await ensurePersistentStorage();
       const cache = await caches.open(OFFLINE_CACHE);
       const audioUrl = Player.safeUrl(track.audio);
       const audioRes = await fetch(audioUrl);
@@ -102,7 +174,7 @@ createApp({
           const coverUrl = Player.safeUrl(track.cover);
           const coverRes = await fetch(coverUrl);
           if (coverRes.ok) await cache.put(coverUrl, coverRes);
-        } catch {}
+        } catch { }
       }
       offlineIds[track.id] = true;
     };
@@ -146,6 +218,8 @@ createApp({
         fuse = Catalog.createSearchIndex(merged);
         picks.value = [...merged].sort(() => Math.random() - 0.5).slice(0, 12);
         refreshOfflineState();
+        restorePlaybackState(merged);
+        ensurePersistentStorage();
       } catch (err) {
         await minSplashDelay;
         const saved = readUserTracks();
@@ -154,6 +228,8 @@ createApp({
           fuse = Catalog.createSearchIndex(saved);
           picks.value = saved.slice(0, 12);
           refreshOfflineState();
+          restorePlaybackState(saved);
+          ensurePersistentStorage();
         } else {
           fatalError.value = err.message;
         }
@@ -304,7 +380,7 @@ createApp({
           try {
             onlineResults.value = await searchAudiusDirect(q);
             return;
-          } catch {}
+          } catch { }
         }
         if (err.message === "NO_API_BACKEND" || /Failed to fetch|NetworkError/i.test(err.message)) {
           onlineError.value = "Lance `node server.js` (port 8000) ou déploie sur Cloudflare Pages.";
@@ -340,7 +416,7 @@ createApp({
 
         showToast("Ajouté ! Mise en cache iPhone...");
         await cacheTrackOffline(track);
-        Lyrics.load(track).catch(() => {});
+        Lyrics.load(track).catch(() => { });
         showToast("Sauvegardé sur ton iPhone ✓");
       } catch (err) {
         showToast("Ajouté à la bibliothèque (stream)");
@@ -398,16 +474,25 @@ createApp({
       if (currentTrack.value && ["offline", "error"].includes(lyricsState.value)) loadLyrics(currentTrack.value);
     });
     window.addEventListener("offline", () => showToast("Hors ligne"));
+    window.addEventListener("pagehide", () => savePlaybackState(true));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") savePlaybackState(true);
+    });
 
     const playTrack = (track) => {
+      savePlaybackState(true);
       currentTrack.value = track;
       lyricsSynced.value = []; lyricsPlain.value = ""; lyricsState.value = "idle";
       if (showLyrics.value) loadLyrics(track);
+      const savedPos = Number(readPlaybackState().positions?.[track.id] || 0);
+      pendingSeek = savedPos > 5 && (!track.duration || savedPos < track.duration - 5) ? savedPos : 0;
+      currentTime.value = pendingSeek;
       audioEl.value.src = Player.safeUrl(track.audio);
       audioEl.value.play().catch((err) => {
         console.error("[LocalBeat] Play promise rejected:", err);
         showToast("Oops (0_0) Lecture bloquée par le navigateur.");
       });
+      savePlaybackState(true);
 
       Player.updateMediaSession(track, {
         onPlay: () => audioEl.value.play(),
@@ -423,6 +508,7 @@ createApp({
         audioEl.value.play().catch((err) => console.error("[LocalBeat] Resume failed:", err));
       } else {
         audioEl.value.pause();
+        savePlaybackState(true);
       }
     };
 
@@ -451,6 +537,15 @@ createApp({
     };
 
     const onEnded = () => {
+      if (currentTrack.value) {
+        try {
+          const st = readPlaybackState();
+          if (st.positions) {
+            st.positions[currentTrack.value.id] = 0;
+            localStorage.setItem(PLAYBACK_KEY, JSON.stringify(st));
+          }
+        } catch {}
+      }
       if (repeat.value) {
         audioEl.value.currentTime = 0;
         audioEl.value.play();
@@ -460,15 +555,25 @@ createApp({
     };
 
     const seekTo = (sec) => {
-      if (audioEl.value) audioEl.value.currentTime = Number(sec);
+      if (audioEl.value) {
+        audioEl.value.currentTime = Number(sec);
+        savePlaybackState(true);
+      }
     };
 
     const onTimeUpdate = () => {
       currentTime.value = audioEl.value?.currentTime || 0;
+      savePlaybackState(false);
     };
 
     const onLoadedMetadata = () => {
       duration.value = audioEl.value?.duration || 0;
+      if (pendingSeek > 0 && audioEl.value) {
+        const target = duration.value ? Math.min(pendingSeek, Math.max(0, duration.value - 2)) : pendingSeek;
+        audioEl.value.currentTime = target;
+        currentTime.value = target;
+        pendingSeek = 0;
+      }
     };
 
     const onAudioError = () => {

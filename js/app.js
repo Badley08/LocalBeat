@@ -3,6 +3,7 @@ const { createApp, ref, reactive, computed, watch, onMounted, nextTick } = Vue;
 const Catalog = window.LocalBeatCatalog;
 const Player = window.LocalBeatPlayer;
 const Lyrics = window.LocalBeatLyrics;
+const Store = window.LocalBeatStorage;
 
 const OFFLINE_CACHE = "lb-offline-v1";
 const USER_TRACKS_KEY = "lb_user_tracks_v1";
@@ -39,6 +40,9 @@ createApp({
     const downloadingIds = reactive({});
     const offlineIds = reactive({});
     const exploreInput = ref(null);
+    const folderInput = ref(null);
+    const folderNeedsPerm = ref(false);
+    const folderName = ref("localbeat");
     let lastSearchAt = 0;
 
     const visibleOnlineResults = computed(() => onlineResults.value.slice(0, onlineLimit.value));
@@ -58,7 +62,7 @@ createApp({
         if (navigator.storage?.persisted && !(await navigator.storage.persisted())) {
           await navigator.storage.persist?.();
         }
-      } catch {}
+      } catch { }
     };
 
     const readPlaybackState = () => {
@@ -92,7 +96,7 @@ createApp({
             positions,
           })
         );
-      } catch {}
+      } catch { }
     };
 
     const restorePlaybackState = (list) => {
@@ -168,13 +172,35 @@ createApp({
       const audioUrl = Player.safeUrl(track.audio);
       const audioRes = await fetch(audioUrl);
       if (!audioRes.ok) throw new Error(`Audio HTTP ${audioRes.status}`);
+      const audioClone = audioRes.clone();
       await cache.put(audioUrl, audioRes);
+      let coverBlob = null;
       if (track.cover) {
         try {
           const coverUrl = Player.safeUrl(track.cover);
           const coverRes = await fetch(coverUrl);
-          if (coverRes.ok) await cache.put(coverUrl, coverRes);
+          if (coverRes.ok) {
+            coverBlob = await coverRes.clone().blob();
+            await cache.put(coverUrl, coverRes);
+          }
         } catch { }
+      }
+      let lyr = { synced: track.lyricsSynced || [], plain: track.lyricsPlain || "" };
+      if (!lyr.synced.length && !lyr.plain) {
+        try {
+          const res = await Lyrics.load(track);
+          if (res?.synced?.length || res?.plain) {
+            lyr = { synced: res.synced || [], plain: res.plain || "" };
+            track.lyricsSynced = lyr.synced;
+            track.lyricsPlain = lyr.plain;
+          }
+        } catch {}
+      }
+      if (Store && !track.localFolder) {
+        try {
+          const audioBlob = await audioClone.blob();
+          await Store.saveTrackToFolder(track, audioBlob, coverBlob, lyr);
+        } catch {}
       }
       offlineIds[track.id] = true;
     };
@@ -202,18 +228,73 @@ createApp({
       }
     };
 
+    const syncFolderTracks = async (catalogList = []) => {
+      if (!Store) return catalogList;
+      const { tracks: fsTracks, folderStatus } = await Store.scanAll();
+      folderNeedsPerm.value = Boolean(folderStatus?.hasHandle && !folderStatus?.granted);
+      folderName.value = folderStatus?.name || "localbeat";
+      const seen = new Set(fsTracks.map((t) => t.id));
+      const saved = readUserTracks().filter((t) => !seen.has(t.id));
+      for (const t of saved) seen.add(t.id);
+      return [...fsTracks, ...saved, ...catalogList.filter((t) => !seen.has(t.id))];
+    };
+
+    const pickPersonalFolder = async () => {
+      if (Store?.supportsDirectoryPicker()) {
+        try {
+          await Store.pickFolder();
+          const merged = await syncFolderTracks(tracks.value.filter((t) => !t.localFolder));
+          tracks.value = merged;
+          fuse = Catalog.createSearchIndex(merged);
+          refreshOfflineState();
+          showToast("Dossier perso connecté en lecture/écriture ✓");
+        } catch (err) {
+          if (err?.name !== "AbortError") showToast("Impossible d'ouvrir le dossier");
+        }
+      } else {
+        folderInput.value?.click();
+      }
+    };
+
+    const reauthorizePersonalFolder = async () => {
+      if (!Store) return;
+      try {
+        const ok = await Store.reauthorizeFolder();
+        if (ok) {
+          const merged = await syncFolderTracks(tracks.value.filter((t) => !t.localFolder));
+          tracks.value = merged;
+          fuse = Catalog.createSearchIndex(merged);
+          refreshOfflineState();
+          showToast("Accès au dossier rétabli ✓");
+        }
+      } catch {
+        showToast("Permission refusée");
+      }
+    };
+
+    const onFolderFilesPicked = async (ev) => {
+      const files = ev.target?.files;
+      if (!files?.length || !Store) return;
+      showToast("Importation dans le dossier LocalBeat...");
+      const count = await Store.importPickedFiles(files);
+      ev.target.value = "";
+      const merged = await syncFolderTracks(tracks.value.filter((t) => !t.localFolder));
+      tracks.value = merged;
+      fuse = Catalog.createSearchIndex(merged);
+      refreshOfflineState();
+      showToast(`${count} fichier(s) importé(s) et sauvegardé(s) ✓`);
+    };
+
     const initCatalog = async () => {
       fatalError.value = "";
       splashVisible.value = true;
-      splashStatus.value = "Chargement du catalogue...";
+      splashStatus.value = "Vérification du dossier perso...";
 
       const minSplashDelay = new Promise((resolve) => setTimeout(resolve, 900));
 
       try {
         const [loadedTracks] = await Promise.all([Catalog.loadCatalog(), minSplashDelay]);
-        const saved = readUserTracks();
-        const seen = new Set(saved.map((t) => t.id));
-        const merged = [...saved, ...loadedTracks.filter((t) => !seen.has(t.id))];
+        const merged = await syncFolderTracks(loadedTracks);
         tracks.value = merged;
         fuse = Catalog.createSearchIndex(merged);
         picks.value = [...merged].sort(() => Math.random() - 0.5).slice(0, 12);
@@ -222,13 +303,13 @@ createApp({
         ensurePersistentStorage();
       } catch (err) {
         await minSplashDelay;
-        const saved = readUserTracks();
-        if (saved.length) {
-          tracks.value = saved;
-          fuse = Catalog.createSearchIndex(saved);
-          picks.value = saved.slice(0, 12);
+        const merged = await syncFolderTracks([]);
+        if (merged.length) {
+          tracks.value = merged;
+          fuse = Catalog.createSearchIndex(merged);
+          picks.value = merged.slice(0, 12);
           refreshOfflineState();
-          restorePlaybackState(saved);
+          restorePlaybackState(merged);
           ensurePersistentStorage();
         } else {
           fatalError.value = err.message;
@@ -544,7 +625,7 @@ createApp({
             st.positions[currentTrack.value.id] = 0;
             localStorage.setItem(PLAYBACK_KEY, JSON.stringify(st));
           }
-        } catch {}
+        } catch { }
       }
       if (repeat.value) {
         audioEl.value.currentTime = 0;
@@ -587,7 +668,8 @@ createApp({
       showFull, showLyrics, shuffle, repeat,
       tab, albumFilter, albumLabel, albums, picks, setTab, openAlbum,
       onlineQuery, onlineSource, onlineResults, onlineLimit, visibleOnlineResults, onlineLoading, onlineError,
-      downloadingIds, offlineIds, exploreInput,
+      downloadingIds, offlineIds, exploreInput, folderInput, folderNeedsPerm, folderName,
+      pickPersonalFolder, reauthorizePersonalFolder, onFolderFilesPicked,
       setOnlineSource, searchOnline, onlineThumbUrl, playOnlineItem, saveOnlineTrack,
       findSavedOnline, isOfflineSaved, toggleOffline, downloadHref,
       audioEl, lyricsBox, activeLyricIndex, lyricsSynced, lyricsPlain, lyricsState, loadLyrics,

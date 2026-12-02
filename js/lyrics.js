@@ -33,13 +33,21 @@ window.LocalBeatLyrics = (() => {
     return r.json();
   }
 
+  const cleanMeta = (t) => {
+    const noise = /\s*[\(\[]\s*(official\s*(music\s*)?(video|audio|lyric\s*video|visualizer)|lyrics?|clip\s*officiel|audio\s*officiel|hd|4k|hq|explicit|feat\.?[^\)\]]*)\s*[\)\]]/gi;
+    const title = String(t.title || "").replace(noise, "").trim();
+    const artist = String(t.artist || "").replace(/\s*-\s*Topic$/i, "").trim();
+    return { title: title || t.title, artist: artist || t.artist };
+  };
+
   async function fetchRemote(t) {
     const dur = Math.round(t.duration || 0);
-    let hit = await getJSON(`${API}/get?${qs({ track_name: t.title, artist_name: t.artist, album_name: t.album || "", duration: dur })}`);
+    const meta = cleanMeta(t);
+    let hit = await getJSON(`${API}/get?${qs({ track_name: meta.title, artist_name: meta.artist, album_name: t.album || "", duration: dur })}`);
     if (!hit) {
-      const list = (await getJSON(`${API}/search?${qs({ track_name: t.title, artist_name: t.artist })}`)) || [];
+      const list = (await getJSON(`${API}/search?${qs({ track_name: meta.title, artist_name: meta.artist })}`)) || [];
       const near = list.filter((x) => !dur || Math.abs((x.duration || 0) - dur) <= 6);
-      hit = near.find((x) => x.syncedLyrics) || near.find((x) => x.plainLyrics) || null;
+      hit = near.find((x) => x.syncedLyrics) || near.find((x) => x.plainLyrics) || list[0] || null;
     }
     if (!hit) return null;
     return { synced: parseLRC(hit.syncedLyrics), plain: hit.plainLyrics || "" };

@@ -53,7 +53,7 @@ body { background: #04060b; padding-bottom: calc(172px + env(safe-area-inset-bot
 .tab-capsule, .search-fab { position: relative; background: rgba(16,22,36,.55); -webkit-backdrop-filter: blur(28px) saturate(200%); backdrop-filter: blur(28px) saturate(200%);
   border: 1px solid rgba(255,255,255,.12); box-shadow: inset 0 1px 0 rgba(255,255,255,.3), inset 0 -14px 26px rgba(255,255,255,.035), 0 16px 40px rgba(0,0,0,.5); }
 .tab-capsule { flex: 1; display: flex; padding: 5px; border-radius: 999px; }
-.tab-ind { position: absolute; top: 5px; bottom: 5px; left: 5px; width: calc((100% - 10px) / 2); border-radius: 999px;
+.tab-ind { position: absolute; top: 5px; bottom: 5px; left: 5px; width: calc((100% - 10px) / 3); border-radius: 999px;
   background: linear-gradient(180deg, rgba(255,255,255,.2), rgba(255,255,255,.08)); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 0 22px rgba(10,108,255,.28);
   transform: translateX(calc(100% * var(--i, 0))); transition: transform .5s cubic-bezier(.34,1.45,.64,1); }
 .tab { position: relative; z-index: 1; flex: 1; height: 46px; border: 0; background: none; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; transition: color .25s, transform .16s cubic-bezier(.22,1,.36,1); }

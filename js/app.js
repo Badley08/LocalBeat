@@ -1,8 +1,11 @@
 // Main Vue 3 application controller
-const { createApp, ref, computed, watch, onMounted, nextTick } = Vue;
+const { createApp, ref, reactive, computed, watch, onMounted, nextTick } = Vue;
 const Catalog = window.LocalBeatCatalog;
 const Player = window.LocalBeatPlayer;
 const Lyrics = window.LocalBeatLyrics;
+
+const OFFLINE_CACHE = "lb-offline-v1";
+const USER_TRACKS_KEY = "lb_user_tracks_v1";
 
 createApp({
   setup() {
@@ -26,6 +29,15 @@ createApp({
     const shuffle = ref(false);
     const repeat = ref(false);
 
+    const onlineQuery = ref("");
+    const onlineSource = ref("youtube");
+    const onlineResults = ref([]);
+    const onlineLoading = ref(false);
+    const onlineError = ref("");
+    const downloadingIds = reactive({});
+    const offlineIds = reactive({});
+    const exploreInput = ref(null);
+
     const lyricsSynced = ref([]);
     const lyricsPlain = ref("");
     const lyricsState = ref("idle");
@@ -42,21 +54,105 @@ createApp({
       }, 3500);
     };
 
+    const readUserTracks = () => {
+      try {
+        const raw = JSON.parse(localStorage.getItem(USER_TRACKS_KEY) || "[]");
+        return Array.isArray(raw) ? raw : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const writeUserTracks = (list) => {
+      try {
+        localStorage.setItem(USER_TRACKS_KEY, JSON.stringify(list));
+      } catch {}
+    };
+
+    const refreshOfflineState = async () => {
+      if (!("caches" in window)) return;
+      try {
+        const cache = await caches.open(OFFLINE_CACHE);
+        const keys = await cache.keys();
+        const urls = new Set(keys.map((r) => r.url));
+        for (const t of tracks.value) {
+          const abs = new URL(Player.safeUrl(t.audio), location.href).href;
+          offlineIds[t.id] = urls.has(abs);
+        }
+      } catch {}
+    };
+
+    const isOfflineSaved = (track) => !!(track && offlineIds[track.id]);
+
+    const cacheTrackOffline = async (track) => {
+      if (!("caches" in window)) {
+        throw new Error("Cache hors ligne non supporté");
+      }
+      const cache = await caches.open(OFFLINE_CACHE);
+      const audioUrl = Player.safeUrl(track.audio);
+      const audioRes = await fetch(audioUrl);
+      if (!audioRes.ok) throw new Error(`Audio HTTP ${audioRes.status}`);
+      await cache.put(audioUrl, audioRes);
+      if (track.cover) {
+        try {
+          const coverUrl = Player.safeUrl(track.cover);
+          const coverRes = await fetch(coverUrl);
+          if (coverRes.ok) await cache.put(coverUrl, coverRes);
+        } catch {}
+      }
+      offlineIds[track.id] = true;
+    };
+
+    const toggleOffline = async (track) => {
+      if (!track || !("caches" in window)) {
+        showToast("Hors ligne indisponible sur ce navigateur.");
+        return;
+      }
+      try {
+        const cache = await caches.open(OFFLINE_CACHE);
+        const audioUrl = Player.safeUrl(track.audio);
+        if (offlineIds[track.id]) {
+          await cache.delete(audioUrl);
+          if (track.cover) await cache.delete(Player.safeUrl(track.cover));
+          offlineIds[track.id] = false;
+          showToast("Retiré du stockage hors ligne");
+        } else {
+          showToast("Sauvegarde iPhone en cours...");
+          await cacheTrackOffline(track);
+          showToast("Sauvegardé hors ligne (audio + pochette)");
+        }
+      } catch (err) {
+        showToast("Erreur sauvegarde : " + (err.message || "réseau"));
+      }
+    };
+
     const initCatalog = async () => {
       fatalError.value = "";
       splashVisible.value = true;
       splashStatus.value = "Chargement du catalogue...";
 
-      const minSplashDelay = new Promise((resolve) => setTimeout(resolve, 1100));
+      const minSplashDelay = new Promise((resolve) => setTimeout(resolve, 900));
 
       try {
         const [loadedTracks] = await Promise.all([Catalog.loadCatalog(), minSplashDelay]);
-        tracks.value = loadedTracks;
-        fuse = Catalog.createSearchIndex(loadedTracks);
-        picks.value = [...loadedTracks].sort(() => Math.random() - 0.5).slice(0, 12);
+        const saved = readUserTracks();
+        const seen = new Set(saved.map((t) => t.id));
+        const merged = [...saved, ...loadedTracks.filter((t) => !seen.has(t.id))];
+        tracks.value = merged;
+        fuse = Catalog.createSearchIndex(merged);
+        picks.value = [...merged].sort(() => Math.random() - 0.5).slice(0, 12);
+        refreshOfflineState();
       } catch (err) {
         await minSplashDelay;
-        fatalError.value = err.message;
+        const saved = readUserTracks();
+        if (saved.length) {
+          tracks.value = saved;
+          fuse = Catalog.createSearchIndex(saved);
+          picks.value = saved.slice(0, 12);
+          refreshOfflineState();
+        } else {
+          fatalError.value = err.message;
+        }
       } finally {
         splashVisible.value = false;
       }
@@ -76,7 +172,7 @@ createApp({
         if (!map.has(albumKey(t))) map.set(albumKey(t), { key: albumKey(t), album: t.album || t.title, artist: t.artist, cover: t.cover, tracks: [] });
         map.get(albumKey(t)).tracks.push(t);
       }
-      return [...map.values()].reverse().slice(0, 10);
+      return [...map.values()].slice(0, 10);
     });
     const albumLabel = computed(() => {
       const t = tracks.value.find((x) => albumKey(x) === albumFilter.value);
@@ -86,7 +182,12 @@ createApp({
       albumFilter.value = "";
       tab.value = t;
       window.scrollTo(0, 0);
-      if (focus) nextTick(() => document.querySelector(".search-wrap input")?.focus());
+      if (focus) {
+        nextTick(() => {
+          const sel = t === "explore" ? exploreInput.value : document.querySelector(".search-wrap input");
+          sel?.focus();
+        });
+      }
     };
     const openAlbum = (a) => {
       albumFilter.value = a.key;
@@ -106,6 +207,129 @@ createApp({
       if (albumFilter.value) list = list.filter((t) => albumKey(t) === albumFilter.value);
       return list;
     });
+
+    const apiBase = ref(location.port === "8000" ? "" : `http://${location.hostname || "127.0.0.1"}:8000`);
+
+    const onlineThumbUrl = (item) => {
+      if (!item?.thumbnail) return "";
+      if (item.source === "audius" && !apiBase.value) return item.thumbnail;
+      return `${apiBase.value}/api/thumb?url=${encodeURIComponent(item.thumbnail)}`;
+    };
+
+    const toTrack = (item) => ({
+      id: `${item.source}:${item.id}`,
+      title: item.title,
+      artist: item.artist,
+      album: item.source === "youtube" ? "YouTube" : "Audius",
+      genre: item.source === "youtube" ? "YouTube" : "Audius",
+      duration: item.duration || 0,
+      audio: item.directStreamUrl || `${apiBase.value}/api/stream?source=${encodeURIComponent(item.source)}&id=${encodeURIComponent(item.id)}`,
+      cover: onlineThumbUrl(item),
+      source: item.source,
+      lyricsSynced: [],
+      lyricsPlain: "",
+    });
+
+    const findSavedOnline = (item) => {
+      const id = `${item.source}:${item.id}`;
+      return tracks.value.find((t) => t.id === id) || null;
+    };
+
+    const setOnlineSource = (src) => {
+      onlineSource.value = src;
+      if (onlineQuery.value.trim()) searchOnline();
+    };
+
+    const searchAudiusDirect = async (q) => {
+      const res = await fetch(`https://discoveryprovider.audius.co/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=LocalBeat`);
+      if (!res.ok) throw new Error(`Audius HTTP ${res.status}`);
+      const json = await res.json();
+      return (json?.data || [])
+        .filter((t) => t.is_streamable !== false)
+        .slice(0, 15)
+        .map((t) => ({
+          id: String(t.id),
+          source: "audius",
+          title: t.title || "Sans titre",
+          artist: t.user?.name || "Artiste inconnu",
+          duration: Math.round(t.duration || 0),
+          thumbnail: t.artwork?.["480x480"] || t.artwork?.["150x150"] || "",
+          directStreamUrl: t.stream?.url || `https://discoveryprovider.audius.co/v1/tracks/${t.id}/stream?app_name=LocalBeat`,
+        }));
+    };
+
+    const searchOnline = async () => {
+      const q = onlineQuery.value.trim();
+      if (!q || onlineLoading.value) return;
+      onlineLoading.value = true;
+      onlineError.value = "";
+      try {
+        const res = await fetch(`${apiBase.value}/api/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(onlineSource.value)}`);
+        const ctype = res.headers.get("content-type") || "";
+        if (!ctype.includes("application/json")) {
+          throw new Error("NO_API_BACKEND");
+        }
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        onlineResults.value = data.results || [];
+      } catch (err) {
+        if (onlineSource.value === "audius") {
+          try {
+            onlineResults.value = await searchAudiusDirect(q);
+            return;
+          } catch {}
+        }
+        if (err.message === "NO_API_BACKEND" || /Failed to fetch|NetworkError/i.test(err.message)) {
+          onlineError.value = "Lance `node server.js` (port 8000) pour YouTube, ou utilise Audius (Direct).";
+        } else {
+          onlineError.value = "Erreur recherche : " + (err.message || "serveur inaccessible");
+        }
+      } finally {
+        onlineLoading.value = false;
+      }
+    };
+
+    const playOnlineItem = (item) => {
+      const existing = findSavedOnline(item);
+      playTrack(existing || toTrack(item));
+    };
+
+    const saveOnlineTrack = async (item) => {
+      const existing = findSavedOnline(item);
+      if (existing) {
+        playTrack(existing);
+        return;
+      }
+      downloadingIds[item.id] = true;
+      try {
+        const track = toTrack(item);
+        const saved = readUserTracks().filter((t) => t.id !== track.id);
+        saved.unshift(track);
+        writeUserTracks(saved);
+
+        tracks.value = [track, ...tracks.value.filter((t) => t.id !== track.id)];
+        fuse = Catalog.createSearchIndex(tracks.value);
+        picks.value = [track, ...picks.value.filter((t) => t.id !== track.id)].slice(0, 12);
+
+        showToast("Ajouté ! Mise en cache iPhone...");
+        await cacheTrackOffline(track);
+        Lyrics.load(track).catch(() => {});
+        showToast("Sauvegardé sur ton iPhone ✓");
+      } catch (err) {
+        showToast("Ajouté à la bibliothèque (stream)");
+      } finally {
+        downloadingIds[item.id] = false;
+      }
+    };
+
+    const downloadHref = (track) => {
+      if (!track) return "#";
+      const fname = `${track.artist || "LocalBeat"} - ${track.title || "titre"}.m4a`;
+      if (track.audio.startsWith("/api/stream")) {
+        return `${track.audio}&dl=${encodeURIComponent(fname)}`;
+      }
+      return Player.safeUrl(track.audio);
+    };
 
     const activeLyricIndex = computed(() =>
       Player.findActiveLyricIndex(lyricsSynced.value, currentTime.value)
@@ -225,6 +449,10 @@ createApp({
       currentTrack, isPlaying, currentTime, duration, progressPercent,
       showFull, showLyrics, shuffle, repeat,
       tab, albumFilter, albumLabel, albums, picks, setTab, openAlbum,
+      onlineQuery, onlineSource, onlineResults, onlineLoading, onlineError,
+      downloadingIds, offlineIds, exploreInput,
+      setOnlineSource, searchOnline, onlineThumbUrl, playOnlineItem, saveOnlineTrack,
+      findSavedOnline, isOfflineSaved, toggleOffline, downloadHref,
       audioEl, lyricsBox, activeLyricIndex, lyricsSynced, lyricsPlain, lyricsState, loadLyrics,
       initCatalog, playTrack, togglePlay, nextTrack, prevTrack, playRandom,
       onEnded, seekTo, onTimeUpdate, onLoadedMetadata, onAudioError,

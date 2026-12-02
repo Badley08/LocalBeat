@@ -1,7 +1,11 @@
 // Comportement "app native" : verrouillage des gestes navigateur, swipe-to-close, haptique, PWA
 (() => {
   const d = document, root = d.documentElement;
-  const vib = (n = 8) => navigator.vibrate && navigator.vibrate(n);
+  const vib = (n = 8) => {
+    try {
+      if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(n);
+    } catch {}
+  };
   const fire = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
   const SPRING = "transform .45s cubic-bezier(.22,1,.36,1)";
 
@@ -24,7 +28,10 @@
   }, { passive: true });
 
   // Feuille "En lecture" (swipe vers le bas) + mini-player (haut = ouvrir, gauche/droite = piste)
-  const setSheet = (v) => root.style.setProperty("--sheet", v);
+  const setSheet = (v) => {
+    root.style.setProperty("--sheet", v);
+    root.classList.toggle("sheet-open", Number(v) > 0);
+  };
   let g = null;
   d.addEventListener("touchstart", (ev) => {
     g = null;
@@ -78,6 +85,6 @@
 
   // PWA : installable + coque hors-ligne (nécessite https ou localhost)
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
-    addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+    addEventListener("load", () => navigator.serviceWorker.register("js/sw.js").catch(() => {}));
   }
 })();

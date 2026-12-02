@@ -2,6 +2,7 @@
 window.LocalBeatPlayer = {
   safeUrl(path) {
     if (!path) return "";
+    if (/^(https?:|blob:|data:|\/api\/)/i.test(path)) return path;
     return path.split("/").map(encodeURIComponent).join("/");
   },
 

@@ -1,4 +1,33 @@
-
+[
+  {
+    "id": "d6af84ab7626",
+    "title": "187",
+    "artist": "30 Deep Grimeyy",
+    "album": "187",
+    "genre": "Music",
+    "duration": 242,
+    "audio": "musiques/30 Deep Grimeyy - 187.mp3",
+    "cover": "covers/d6af84ab7626.png",
+    "lyricsSynced": [],
+    "lyricsPlain": ""
+  },
+  {
+    "id": "bed73aab9c2c",
+    "title": "Dead Goofies",
+    "artist": "30 Deep Grimeyy",
+    "album": "Dead Goofies",
+    "genre": "Music",
+    "duration": 236,
+    "audio": "musiques/30 Deep Grimeyy - Dead Goofies.mp3",
+    "cover": "covers/bed73aab9c2c.png",
+    "lyricsSynced": [],
+    "lyricsPlain": ""
+  },
+  {
+    "id": "8b978b8e0b9e",
+    "title": "Drill Lessons",
+    "artist": "30 Deep Grimeyy",
+    "album": "Grimeyy 2 Society",
     "genre": "Music",
     "duration": 211,
     "audio": "musiques/30 Deep Grimeyy - Drill Lessons.mp3",

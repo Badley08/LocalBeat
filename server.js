@@ -109,48 +109,49 @@ async function searchYouTube(query, limit = 15) {
   return results;
 }
 
-// 2. Alternative zéro API : Audius (catalogue libre avec stream MP3 direct)
-async function searchAudius(query, limit = 15) {
-  const res = await fetch(`${AUDIUS_BASE}/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=LocalBeat`);
-  if (!res.ok) throw new Error(`Audius HTTP ${res.status}`);
-  const json = await res.json();
-  return (json?.data || [])
-    .filter((t) => t.is_streamable !== false)
-    .slice(0, limit)
-    .map((t) => ({
-      id: String(t.id),
-      source: "audius",
-      title: t.title || "Sans titre",
-      artist: t.user?.name || "Artiste inconnu",
-      duration: Math.round(t.duration || 0),
-      thumbnail: t.artwork?.["480x480"] || t.artwork?.["150x150"] || "",
-      streamUrl: t.stream?.url || `${AUDIUS_BASE}/v1/tracks/${t.id}/stream?app_name=LocalBeat`,
-    }));
-}
-
-// Résolution flux audio YouTube en mémoire (zéro fichier écrit sur le PC)
-async function resolveYouTubeAudio(videoId) {
-  const cached = ytUrlCache.get(videoId);
-  if (cached && Date.now() - cached.ts < 25 * 60 * 1000) return cached.data;
-
+// 2. Alternative zéro API : SoundCloud (gros catalogue rap/mainstream, résolution en mémoire)
+async function searchSoundCloud(query, limit = 15) {
   const { stdout } = await execFileAsync(
     "python",
-    [
-      "-m",
-      "yt_dlp",
-      "--no-check-certificates",
-      "--no-playlist",
-      "-g",
-      "-f",
-      "bestaudio[ext=m4a]/bestaudio",
-      `https://www.youtube.com/watch?v=${videoId}`,
-    ],
+    ["-m", "yt_dlp", "--no-check-certificates", "--flat-playlist", "--dump-single-json", `scsearch${limit}:${query}`],
+    { timeout: 20000, maxBuffer: 8 * 1024 * 1024 }
+  );
+  const data = JSON.parse(stdout.replace(/^\uFEFF/, ""));
+  return (data.entries || [])
+    .filter((e) => e.webpage_url || e.url)
+    .map((e) => {
+      const thumbs = e.thumbnails || [];
+      const t500 = thumbs.find((x) => x.id === "t500x500")?.url || thumbs.at(-1)?.url || e.thumbnail || "";
+      const { title, artist } = cleanMeta(e.track || e.title || "", e.uploader || "");
+      return {
+        id: e.webpage_url || e.url,
+        source: "soundcloud",
+        title,
+        artist,
+        duration: Math.round(e.duration || 0),
+        thumbnail: t500,
+      };
+    });
+}
+
+// Résolution flux audio YouTube / SoundCloud en mémoire (zéro fichier écrit sur le PC)
+async function resolveAudioUrl(source, idOrUrl) {
+  const cacheKey = `${source}:${idOrUrl}`;
+  const cached = ytUrlCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 25 * 60 * 1000) return cached.data;
+
+  const target = source === "soundcloud" ? idOrUrl : `https://www.youtube.com/watch?v=${idOrUrl}`;
+  const fmt = source === "soundcloud" ? "bestaudio[protocol^=http]/bestaudio" : "bestaudio[ext=m4a]/bestaudio";
+  const { stdout } = await execFileAsync(
+    "python",
+    ["-m", "yt_dlp", "--no-check-certificates", "--no-playlist", "-g", "-f", fmt, target],
     { timeout: 20000 }
   );
   const directUrl = stdout.trim().split(/\r?\n/)[0];
-  if (!directUrl) throw new Error("Impossible de résoudre le flux YouTube");
-  const data = { url: directUrl, mime: directUrl.includes("mime=audio%2Fmp4") ? "audio/mp4" : "audio/webm" };
-  ytUrlCache.set(videoId, { ts: Date.now(), data });
+  if (!directUrl) throw new Error(`Impossible de résoudre le flux ${source}`);
+  const mime = directUrl.includes("mime=audio%2Fmp4") ? "audio/mp4" : source === "soundcloud" ? "audio/mpeg" : "audio/webm";
+  const data = { url: directUrl, mime };
+  ytUrlCache.set(cacheKey, { ts: Date.now(), data });
   return data;
 }
 
@@ -259,7 +260,7 @@ const server = http.createServer(async (req, res) => {
       const q = (url.searchParams.get("q") || "").trim();
       const source = (url.searchParams.get("source") || "youtube").toLowerCase();
       if (!q) return sendJson(res, 400, { error: "Requête vide" });
-      const results = source === "audius" ? await searchAudius(q) : await searchYouTube(q);
+      const results = source === "soundcloud" ? await searchSoundCloud(q) : await searchYouTube(q);
       return sendJson(res, 200, { results, source });
     }
 
@@ -267,16 +268,13 @@ const server = http.createServer(async (req, res) => {
       const source = (url.searchParams.get("source") || "youtube").toLowerCase();
       const id = url.searchParams.get("id") || "";
       const dl = url.searchParams.get("dl") || "";
-      if (source === "audius") {
-        return await proxyRemote(req, res, `${AUDIUS_BASE}/v1/tracks/${encodeURIComponent(id)}/stream?app_name=LocalBeat`, "audio/mpeg", dl);
-      }
-      const { url: audioUrl, mime } = await resolveYouTubeAudio(id);
+      const { url: audioUrl, mime } = await resolveAudioUrl(source, id);
       return await proxyRemote(req, res, audioUrl, mime, dl);
     }
 
     if (url.pathname === "/api/thumb") {
       const target = url.searchParams.get("url") || "";
-      if (!/^https:\/\/(i\.ytimg\.com|yt3\.ggpht\.com|.*audius)/i.test(target)) {
+      if (!/^https:\/\/(i\.ytimg\.com|yt3\.ggpht\.com|i1\.sndcdn\.com|.*audius)/i.test(target)) {
         res.writeHead(400);
         return res.end("Invalid thumbnail URL");
       }

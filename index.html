@@ -208,7 +208,7 @@
               <span class="brand-dot"></span>
               <div>
                 <h1 class="page-title">Explorer</h1>
-                <p class="page-sub">YouTube · Audius · Zéro API · Mini Spotify</p>
+                <p class="page-sub">YouTube · SoundCloud · Zéro API · Mini Spotify</p>
               </div>
             </div>
             <button type="button" class="glass-pill-btn" @click="searchOnline" :disabled="onlineLoading || !onlineQuery.trim()">
@@ -234,7 +234,7 @@
 
           <div class="genre-strip">
             <button type="button" class="chip" :class="{ active: onlineSource === 'youtube' }" @click="setOnlineSource('youtube')">YouTube</button>
-            <button type="button" class="chip" :class="{ active: onlineSource === 'audius' }" @click="setOnlineSource('audius')">Audius (Direct)</button>
+            <button type="button" class="chip" :class="{ active: onlineSource === 'soundcloud' }" @click="setOnlineSource('soundcloud')">SoundCloud</button>
           </div>
         </header>
 
